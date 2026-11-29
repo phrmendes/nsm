@@ -1,4 +1,5 @@
 #!/usr/bin/env nu
+# nu-lint-ignore-file: catch_builtin_error_try, unhandled_external_error
 
 const ASSETS = [nsm-linux-x86_64 nsm-darwin-arm64 nsm-darwin-x86_64]
 
@@ -14,14 +15,19 @@ for asset in $ASSETS {
 }
 
 let key = mktemp
-$'($env.RELEASE_SIGNING_KEY | str trim)(char nl)' | save --force $key
-chmod 600 $key
-ssh-keygen -Y sign -f $key -n nsm SHA256SUMS
+try {
+    $'($env.RELEASE_SIGNING_KEY | str trim)(char nl)' | save --force $key
+    chmod 600 $key
+    ssh-keygen -Y sign -f $key -n nsm SHA256SUMS
+} catch {|err|
+    try { rm --force $key } catch {|cleanup| print --stderr $'Cannot remove the signing key: ($cleanup.msg)' }
+    error make $err
+}
 rm $key
 
 let scripts = $env.CURRENT_FILE | path dirname
 
-with-env {VERSION: ($env.TAG | str replace --regex '^v' '')} {
+with-env {VERSION: ($env.TAG | str replace --regex ^v '')} {
     nu ($scripts | path join stamp-installer.nu)
 }
 

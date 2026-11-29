@@ -1,17 +1,27 @@
 #!/usr/bin/env nu
+# nu-lint-ignore-file: catch_builtin_error_try, dont_mix_different_effects
 
-let notes = open --raw CHANGELOG.md
+let section = open --raw CHANGELOG.md
 | split row --regex '(?m)^## '
-| where {|section| $section | str starts-with $'($env.TAG) ' }
+| where ($it | str starts-with $'($env.TAG) ')
 | get --optional 0
-| default ''
-| lines
-| skip 1
-| str join (char nl)
-| str trim
+
+let notes = if $section == null {
+    ''
+} else {
+    $section | lines | skip 1 | str join (char nl) | str trim
+}
 
 if ($notes | is-empty) {
-    error make {msg: 'The changelog has no section for the tag.'}
+    error make {
+        msg: 'The changelog has no section for the tag.'
+        labels: [
+            {
+                text: 'Changelog tag'
+                span: (metadata $env.TAG).span
+            }
+        ]
+    }
 }
 
 print $notes

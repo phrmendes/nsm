@@ -1,4 +1,5 @@
 #!/usr/bin/env nu
+# nu-lint-ignore-file: catch_builtin_error_try, dont_mix_different_effects
 
 const PRODUCT = [
     cli/
@@ -16,7 +17,7 @@ let last = git describe --tags --abbrev=0 | complete
 if $last.exit_code == 0 {
     let product = git diff --name-only $'($last.stdout | str trim)..HEAD'
     | lines
-    | where {|path| $PRODUCT | any {|prefix| $path | str starts-with $prefix } }
+    | where ($PRODUCT | any {|prefix| $it | str starts-with $prefix })
 
     if ($product | is-empty) {
         $'name=(char nl)' | save --append $env.GITHUB_OUTPUT
@@ -33,7 +34,15 @@ if $bump.exit_code == 21 {
 }
 
 if $bump.exit_code != 0 {
-    error make {msg: $bump.stderr}
+    error make {
+        msg: $bump.stderr
+        labels: [
+            {
+                text: 'Version bump'
+                span: (metadata $bump.stderr).span
+            }
+        ]
+    }
 }
 
 let version = open .cz.toml | get tool.commitizen.version
@@ -59,14 +68,30 @@ let variables = {
 let created = {query: $query, variables: $variables} | to json | gh api graphql --input - | complete
 
 if $created.exit_code != 0 {
-    error make {msg: $created.stderr}
+    error make {
+        msg: $created.stderr
+        labels: [
+            {
+                text: 'Release commit'
+                span: (metadata $created.stderr).span
+            }
+        ]
+    }
 }
 
 let oid = $created.stdout | from json | get data.createCommitOnBranch.commit.oid
 let ref = gh api --method POST $'repos/($env.GITHUB_REPOSITORY)/git/refs' --field $'ref=refs/tags/($tag)' --field $'sha=($oid)' | complete
 
 if $ref.exit_code != 0 {
-    error make {msg: $ref.stderr}
+    error make {
+        msg: $ref.stderr
+        labels: [
+            {
+                text: 'Release tag'
+                span: (metadata $ref.stderr).span
+            }
+        ]
+    }
 }
 
 $'name=($tag)(char nl)' | save --append $env.GITHUB_OUTPUT
