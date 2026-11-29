@@ -77,6 +77,76 @@ def "test macos-probe-detects-listening-stalled-and-stale-sockets" []: nothing -
     }
 }
 
+def "test wait-until-counts-probe-time-and-caps-sleep" []: nothing -> nothing {
+    in-root {|root|
+        cp --recursive cli $root
+        let server = $root | path join cli server.nu
+        let clock = $root | path join clock
+        let calls = $root | path join calls
+        let source = open --raw $server
+        write-text $server ([
+            'def "date now" [] { ("2026-01-01T00:00:00Z" | into datetime) + ((open --raw $env.TEST_CLOCK | into int) * 1ms) }'
+            'def sleep [duration: duration] { ((open --raw $env.TEST_CLOCK | into int) + ($duration / 1ms | into int) + ($env.TEST_OVERSLEEP | into int)) | into string | save --force $env.TEST_CLOCK }'
+            $source
+        ] | str join (char nl))
+
+        let cases = [
+            {
+                name: 'immediate success'
+                probe: 0
+                oversleep: 0
+                found: true
+                expected: {found: true, calls: 1, elapsed: 0}
+            }
+            {
+                name: 'a slow probe exhausts the budget'
+                probe: 35
+                oversleep: 0
+                found: false
+                expected: {found: false, calls: 1, elapsed: 35}
+            }
+            {
+                name: 'the last sleep ends at the deadline'
+                probe: 7
+                oversleep: 0
+                found: false
+                expected: {found: false, calls: 2, elapsed: 30}
+            }
+            {
+                name: 'an oversleep prevents another probe'
+                probe: 0
+                oversleep: 25
+                found: false
+                expected: {found: false, calls: 1, elapsed: 35}
+            }
+        ]
+        for case in $cases {
+            write-text $clock '0'
+            write-text $calls '0'
+            let script = [
+                ('use ' + ($server | to nuon) + ' [wait-until]')
+                'let found = wait-until --attempts 3 {'
+                '  ((open --raw $env.TEST_CLOCK | into int) + ($env.TEST_PROBE | into int)) | into string | save --force $env.TEST_CLOCK'
+                '  ((open --raw $env.TEST_CALLS | into int) + 1) | into string | save --force $env.TEST_CALLS'
+                '  $env.TEST_FOUND == "true"'
+                '}'
+                '{found: $found, calls: (open --raw $env.TEST_CALLS | into int), elapsed: (open --raw $env.TEST_CLOCK | into int)} | to json --raw | print'
+            ] | str join (char nl)
+            let result = with-env {
+                TEST_CLOCK: $clock
+                TEST_CALLS: $calls
+                TEST_PROBE: $case.probe
+                TEST_OVERSLEEP: $case.oversleep
+                TEST_FOUND: $case.found
+            } {
+                timeout --kill-after=1 5 nu --no-config-file --commands $script | complete
+            }
+            assert equal $result.exit_code 0 $result.stderr
+            assert equal ($result.stdout | from json) $case.expected $case.name
+        }
+    }
+}
+
 def "test process-listing-matches-the-exact-socket" []: nothing -> nothing {
     let listing = [
         '   99 /usr/bin/nvim --headless --listen /tmp/project with spacesXsock'

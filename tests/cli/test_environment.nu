@@ -314,6 +314,46 @@ def "test start-gives-up-after-the-configured-timeout" []: nothing -> nothing {
     }
 }
 
+def "test start-timeout-counts-slow-probes" []: nothing -> nothing {
+    in-root {|root|
+        cp --recursive cli $root
+        let server = $root | path join cli server.nu
+        let main = $root | path join cli main.nu
+        let project = $root | path join project
+        let bin = make-bin $root
+        let clock = $root | path join clock
+        make-dir $project
+        write-text ($project | path join .envrc) ''
+        write-text ($root | path join .nsm.nuon) ({start: {timeout: 1}} | to nuon)
+        write-text $clock '0'
+        write-text ($bin | path join setsid) ([$'#!(get-bash)' 'shift; printf "%s" "$PPID" > "$5"'] | str join (char nl))
+        chmod +x ($bin | path join setsid)
+        make-tool-shim ($bin | path join direnv) direnv 'exit 0'
+
+        let source = open --raw $server
+        let probe = '        if (is-alive $session.socket) or not (is-starting $session.socket) {'
+        assert ($source | str contains $probe) 'the startup probe exists'
+        let slow_probe = [
+            '        ((open --raw $env.TEST_CLOCK | into int) + 350) | into string | save --force $env.TEST_CLOCK'
+            $probe
+        ] | str join (char nl)
+        write-text $server ([
+            'def "date now" [] { ("2026-01-01T00:00:00Z" | into datetime) + ((open --raw $env.TEST_CLOCK | into int) * 1ms) }'
+            'def sleep [duration: duration] { ((open --raw $env.TEST_CLOCK | into int) + ($duration / 1ms | into int)) | into string | save --force $env.TEST_CLOCK }'
+            ($source | str replace $probe $slow_probe)
+        ] | str join (char nl))
+
+        with-shim-env $root $bin {
+            with-env {TEST_CLOCK: $clock, NU_LIB_DIRS: ($root | path join cli)} {
+                let result = timeout --kill-after=1 10 nu --no-config-file $main start $project | complete
+                assert equal $result.exit_code 1 $result.stderr
+                assert ($result.stderr | str contains 'did not start within 1 s') $result.stderr
+                assert equal (open --raw $clock | into int) 1000 'slow probes count toward the startup timeout'
+            }
+        }
+    }
+}
+
 def "test concurrent-starts-reuse-the-starting-session" []: nothing -> nothing {
     in-root {|root|
         let project = $root | path join project

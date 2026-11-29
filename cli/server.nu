@@ -67,6 +67,7 @@ def wait-for-server [
     report: bool
 ]: nothing -> nothing {
     let started = date now
+    let deadline = $started + ($attempts * $interval)
     mut next_report = $HEARTBEAT
 
     for _ in 1..$attempts {
@@ -74,14 +75,18 @@ def wait-for-server [
             return
         }
 
-        sleep $interval
+        let remaining = $deadline - (date now)
+        if $remaining <= 0sec { return }
+        sleep ([$interval $remaining] | math min)
 
-        let elapsed = (date now) - $started
+        let now = date now
+        let elapsed = $now - $started
 
         if $report and $elapsed >= $next_report {
             print --stderr $'Still loading the environment of ($session.name)… ($elapsed / 1sec | math floor) s'
             $next_report += $HEARTBEAT
         }
+        if $now >= $deadline { return }
     }
 }
 
@@ -297,14 +302,18 @@ export def is-alive [socket: path]: nothing -> bool {
     open --raw /proc/net/unix | str contains $' ($socket)(char nl)'
 }
 
-# Poll a condition every 10 ms, and return whether it passed before the attempts ran out.
+# Poll a condition every 10 ms, and return whether it passed before the time limit.
 export def wait-until [check: closure, --attempts: int = $POLL_ATTEMPTS]: nothing -> bool {
+    let deadline = (date now) + ($attempts * $POLL_INTERVAL)
     for _ in 1..$attempts {
         if (do $check) {
             return true
         }
 
-        sleep $POLL_INTERVAL
+        let remaining = $deadline - (date now)
+        if $remaining <= 0sec { return false }
+        sleep ([$POLL_INTERVAL $remaining] | math min)
+        if (date now) >= $deadline { return false }
     }
 
     false
