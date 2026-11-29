@@ -285,7 +285,7 @@ export def get-environment-command [path: path]: nothing -> list<string> {
 
 # Check whether a process accepts connections on a Unix socket.
 export def can-connect [socket: path]: nothing -> bool {
-    (/usr/bin/nc -z -U $socket | complete).exit_code == 0
+    ('' | /usr/bin/nc -w 0 -U $socket | complete).exit_code == 0
 }
 
 # Check whether a server listens on a socket.
