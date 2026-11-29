@@ -1,3 +1,14 @@
+## v1.3.3 (2026-11-29)
+
+### Fixes
+
+- **cli**: enforce polling deadlines ([ac949d2](https://github.com/phrmendes/nsm/commit/ac949d29ee680ff6833e98537f77be1e762684a2))
+- **cli**: correct the macOS socket probe ([b29c08b](https://github.com/phrmendes/nsm/commit/b29c08b2722d5678ba07f379d36766dc4a958d93))
+- **ci**: remove signing keys after failures ([5ca157a](https://github.com/phrmendes/nsm/commit/5ca157a4081df39a685594bec23a1b6d92d3bc5a))
+- **plugin**: preserve mappings and report errors ([ab78ea6](https://github.com/phrmendes/nsm/commit/ab78ea66c86940fe95db384c4f47a77fd829f512))
+- **launcher**: make cache updates safe ([26910f7](https://github.com/phrmendes/nsm/commit/26910f7143ce1da50e82a920d20d4e91a9bf6309))
+- **cli**: protect session workflows ([d99cf7d](https://github.com/phrmendes/nsm/commit/d99cf7d7f2c7077da8680a68e93d7af9673b0697))
+
 ## v1.3.2 (2026-11-19)
 
 ### Refactoring
