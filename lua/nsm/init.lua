@@ -1,7 +1,38 @@
---- *nsm.nvim* Neovim Server Manager
+--- *nsm.nvim*
 ---
 --- Keep one detached Neovim server per project. The picker switches the current
 --- UI to a session with `:connect`, so the terminal keeps its window.
+--- The UI must support the connect event. Otherwise `:connect` detaches it.
+---
+--- Installation ~
+--- *nsm-installation*
+---
+--- Install the nsm command with Nix:
+--- >sh
+---   nix profile install github:phrmendes/nsm
+--- <
+--- On a supported system without Nix, use the release installer:
+--- >sh
+---   curl -fsSL https://github.com/phrmendes/nsm/releases/latest/download/install.sh | sh
+--- <
+--- The installer checks the checksum. It checks the release signature when
+--- `ssh-keygen` is available, and warns when it cannot check the signature.
+--- It installs the command in `~/.local/bin` by default.
+---
+--- Install the Neovim plugin with `vim.pack`:
+--- >lua
+---   vim.pack.add({ 'https://github.com/phrmendes/nsm' })
+--- <
+--- Without Nix, you can install the CLI when `vim.pack` installs or updates
+--- the plugin. Register this autocmd before `vim.pack.add`:
+--- >lua
+---   vim.api.nvim_create_autocmd('PackChanged', {
+---     callback = function(event)
+---       if event.data.spec.name ~= 'nsm' or event.data.kind == 'delete' then return end
+---       vim.system({ 'sh', vim.fs.joinpath(event.data.path, 'scripts', 'install.sh') })
+---     end,
+---   })
+--- <
 ---
 --- Neovim commands ~
 --- *nsm-commands*
@@ -24,8 +55,10 @@
 --- *nsm-setup*
 ---
 --- >lua
----   require("nsm").setup({ keymap = "<leader>w", scope = "~/Projects" })
+---   local err = require("nsm").setup({ keymap = "<leader>w", scope = "~/Projects" })
+---   if err then return end
 --- <
+--- Setup returns an error on failure.
 ---
 --- - `keymap`: the key that runs `<Plug>(nsm-switch)`. There is no key by
 ---   default. Use `false` to remove the key.
@@ -39,7 +72,7 @@
 --- a session. Show it in the statusline:
 ---
 --- >lua
----   vim.o.statusline = "%f %=%{v:lua.require('nsm').current()}"
+---   vim.o.statusline = [=[%f %=%{v:lua.require'nsm'.current() is v:null ? '' : v:lua.require'nsm'.current()}]=]
 --- <
 ---
 --- Terminal commands ~
@@ -139,10 +172,8 @@
 --- Remote use ~
 --- *nsm-remote*
 ---
---- For SSH hosts, use `:connect ssh://<host>`. Neovim lists the hosts of
---- `~/.ssh/config` in its own menu, installs its own `nvim` on the host, and
---- copies your config there. To switch projects on that host, install `nsm`
---- with `git` there, then run `:Nsm` inside the remote session.
+--- Neovim 0.13 adds SSH support to `:connect`. On a remote host, install
+--- `nsm` with `git`, then run `:Nsm` inside the remote session.
 ---
 --- Requirements ~
 --- *nsm-requirements*
@@ -155,11 +186,19 @@
 --- - `zoxide` on `PATH` for recent directories
 --- - `direnv` or `devenv` on `PATH` for projects with a `.envrc` or a `devenv.nix`
 ---
+--- Troubleshooting ~
+--- *nsm-health*
+---
+--- Run `:checkhealth nsm` to check the command, Neovim, and optional tools.
+--- The check cannot confirm whether the UI supports the connect event.
+---
 ---@tag nsm
 ---@tag :Nsm
 ---@tag :Nsm-kill
 ---@tag :Nsm-new
+---@tag :Nsm-last
 ---@tag <Plug>(nsm-switch)
+---@tag <Plug>(nsm-last)
 ---@tag <Plug>(nsm-kill)
 ---@tag <Plug>(nsm-new)
 
@@ -180,22 +219,24 @@ local UNSAVED = 3
 
 --- Return the name of the row, or its path when it has no session.
 ---
----@param item table
----@return string
+---@param item table Selected session or directory row.
+---@return string target Session name or directory path.
 ---@private
 local function get_target(item)
   if item.name and item.name ~= "" then return item.name end
+
   return item.path
 end
 
+---@private
 ---@class nsm.PickOptions
 ---@field sessions boolean|nil Only list sessions.
 
 --- Ask `vim.ui.select` for a row.
 ---
----@param items table[]
----@param on_choice fun(item: table)
----@param opts nsm.PickOptions
+---@param items table[] Picker rows to select from.
+---@param on_choice fun(item: table) Receives the selected row.
+---@param opts nsm.PickOptions Options that control empty-list messages.
 ---@private
 local function select_row(items, on_choice, opts)
   if #items == 0 then
@@ -211,8 +252,9 @@ local function select_row(items, on_choice, opts)
   end)
 end
 
----@param opts nsm.PickOptions
----@param on_choice fun(item: table)
+--- Select a session or directory.
+---@param opts nsm.PickOptions Options that control which rows are listed.
+---@param on_choice fun(item: table) Receives the selected row.
 ---@private
 local function pick(opts, on_choice)
   local command = { "nsm", "pick" }
@@ -220,8 +262,21 @@ local function pick(opts, on_choice)
   if scope and scope ~= "" then vim.list_extend(command, { "--scope", scope }) end
 
   utils.run(command, function(output)
-    local ok, items = pcall(vim.json.decode, output, { luanil = { object = true, array = true } })
-    if not ok or type(items) ~= "table" then
+    local ok, items = pcall(vim.json.decode, output, { luanil = { object = true } })
+    if not ok or not vim.islist(items) then
+      utils.notify("nsm returned invalid picker data", vim.log.levels.ERROR)
+      return
+    end
+
+    local invalid = vim.iter(items):any(
+      function(item)
+        return type(item) ~= "table"
+          or type(item.label) ~= "string"
+          or (item.name ~= nil and type(item.name) ~= "string")
+          or ((not item.name or item.name == "") and (type(item.path) ~= "string" or item.path == ""))
+      end
+    )
+    if invalid then
       utils.notify("nsm returned invalid picker data", vim.log.levels.ERROR)
       return
     end
@@ -232,7 +287,7 @@ end
 
 --- Show the stderr lines of the command only after 100 ms, so a fast switch shows nothing.
 ---
----@param command string[]
+---@param command string[] Command and arguments that return a server socket.
 ---@private
 local function run_and_connect(command)
   local done = false
@@ -263,16 +318,22 @@ local function run_and_connect(command)
   end)
 end
 
----@param target string
+--- Start a session and connect to it.
+---@param target string Session name or directory path.
 ---@private
 local function start_and_connect(target) run_and_connect({ "nsm", "start", target }) end
 
 --- Attach the current UI to the Neovim server at `address`.
 ---
----@param address string
+---@param address string Server socket address.
+---@return string|nil error Connection error, or nil on success.
 function nsm.connect(address)
   local ok, err = pcall(function() vim.cmd({ cmd = "connect", args = { address } }) end)
-  if not ok then utils.notify(err, vim.log.levels.ERROR) end
+  if not ok then
+    err = tostring(err)
+    utils.notify(err, vim.log.levels.ERROR)
+    return err
+  end
 end
 
 --- Pick a session, start its server when it does not run, and attach the current UI to it
@@ -324,7 +385,7 @@ function nsm.last() run_and_connect({ "nsm", "last", "--print" }) end
 --- Use it in a statusline. The name comes from `NSM_SESSION`, which `nsm` sets
 --- when it starts a server.
 ---
----@return string|nil
+---@return string|nil name Current session name, or nil outside a session.
 function nsm.current()
   local name = vim.env.NSM_SESSION
   return name ~= "" and name or nil
@@ -332,21 +393,24 @@ end
 
 --- Run a `:Nsm` subcommand by name, or switch when the name is empty.
 ---
----@param name string
+---@param name string Subcommand name, or an empty string to switch.
 function nsm.command(name)
   if name == "" then
     nsm.switch()
-  elseif vim.list_contains(subcommands, name) then
-    nsm[name]()
-  else
-    utils.notify("Unknown subcommand: " .. name, vim.log.levels.ERROR)
+    return
   end
+  if vim.list_contains(subcommands, name) then
+    nsm[name]()
+    return
+  end
+
+  utils.notify("Unknown subcommand: " .. name, vim.log.levels.ERROR)
 end
 
 --- Return the subcommands of `:Nsm` that start with what you typed.
 ---
----@param arglead string
----@return string[]
+---@param arglead string Prefix typed for the subcommand.
+---@return string[] names Subcommands that match the prefix.
 function nsm.complete(arglead)
   return vim.iter(subcommands):filter(function(name) return vim.startswith(name, arglead) end):totable()
 end
@@ -356,7 +420,8 @@ end
 --- Leave the defaults alone when `opts` is missing. Pass `keymap = false` to
 --- remove the key of the plugin. A key that you own stays.
 ---
----@param opts nsm.Config|nil
+---@param opts nsm.Config|nil Configuration options, or nil to keep current settings.
+---@return string|nil error Mapping error, or nil on success.
 function nsm.setup(opts)
   opts = opts or {}
 
@@ -365,14 +430,26 @@ function nsm.setup(opts)
   local keymap = opts.keymap
   if keymap == nil then return end
 
+  local ok, err
   if mapped then
-    vim.keymap.del("n", mapped)
+    local mappings
+    ok, mappings = pcall(vim.api.nvim_get_keymap, "n")
+    if not ok then return tostring(mappings) end
+    local previous = vim.iter(mappings):find(function(mapping) return mapping.lhsraw == mapped end)
+    if previous and previous.rhs == "<Plug>(nsm-switch)" and previous.desc == "Switch session" then
+      ok, err = pcall(vim.keymap.del, "n", previous.lhs)
+      if not ok then return tostring(err) end
+    end
     mapped = nil
   end
 
   if keymap then
-    vim.keymap.set("n", keymap, "<Plug>(nsm-switch)", { desc = "Switch session" })
-    mapped = keymap
+    local lhs
+    ok, lhs = pcall(vim.api.nvim_replace_termcodes, keymap, true, true, true)
+    if not ok then return tostring(lhs) end
+    ok, err = pcall(vim.keymap.set, "n", keymap, "<Plug>(nsm-switch)", { desc = "Switch session" })
+    if not ok then return tostring(err) end
+    mapped = lhs
   end
 end
 

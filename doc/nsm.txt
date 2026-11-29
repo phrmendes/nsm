@@ -2,13 +2,46 @@
                                                                           *:Nsm*
                                                                      *:Nsm-kill*
                                                                       *:Nsm-new*
+                                                                     *:Nsm-last*
                                                             *<Plug>(nsm-switch)*
+                                                              *<Plug>(nsm-last)*
                                                               *<Plug>(nsm-kill)*
                                                                *<Plug>(nsm-new)*
-*nsm.nvim* Neovim Server Manager
+*nsm.nvim*
 
 Keep one detached Neovim server per project. The picker switches the current
 UI to a session with `:connect`, so the terminal keeps its window.
+The UI must support the connect event. Otherwise `:connect` detaches it.
+
+Installation ~
+*nsm-installation*
+
+Install the nsm command with Nix:
+>sh
+  nix profile install github:phrmendes/nsm
+<
+On a supported system without Nix, use the release installer:
+>sh
+  curl -fsSL https://github.com/phrmendes/nsm/releases/latest/download/install.sh | sh
+<
+The installer checks the checksum. It checks the release signature when
+`ssh-keygen` is available, and warns when it cannot check the signature.
+It installs the command in `~/.local/bin` by default.
+
+Install the Neovim plugin with `vim.pack`:
+>lua
+  vim.pack.add({ 'https://github.com/phrmendes/nsm' })
+<
+Without Nix, you can install the CLI when `vim.pack` installs or updates
+the plugin. Register this autocmd before `vim.pack.add`:
+>lua
+  vim.api.nvim_create_autocmd('PackChanged', {
+    callback = function(event)
+      if event.data.spec.name ~= 'nsm' or event.data.kind == 'delete' then return end
+      vim.system({ 'sh', vim.fs.joinpath(event.data.path, 'scripts', 'install.sh') })
+    end,
+  })
+<
 
 Neovim commands ~
 *nsm-commands*
@@ -31,8 +64,10 @@ Setup ~
 *nsm-setup*
 
 >lua
-  require("nsm").setup({ keymap = "<leader>w", scope = "~/Projects" })
+  local err = require("nsm").setup({ keymap = "<leader>w", scope = "~/Projects" })
+  if err then return end
 <
+Setup returns an error on failure.
 
 - `keymap`: the key that runs `<Plug>(nsm-switch)`. There is no key by
   default. Use `false` to remove the key.
@@ -46,7 +81,7 @@ Statusline ~
 a session. Show it in the statusline:
 
 >lua
-  vim.o.statusline = "%f %=%{v:lua.require('nsm').current()}"
+  vim.o.statusline = [=[%f %=%{v:lua.require'nsm'.current() is v:null ? '' : v:lua.require'nsm'.current()}]=]
 <
 
 Terminal commands ~
@@ -146,10 +181,8 @@ The values of `source` are:
 Remote use ~
 *nsm-remote*
 
-For SSH hosts, use `:connect ssh://<host>`. Neovim lists the hosts of
-`~/.ssh/config` in its own menu, installs its own `nvim` on the host, and
-copies your config there. To switch projects on that host, install `nsm`
-with `git` there, then run `:Nsm` inside the remote session.
+Neovim 0.13 adds SSH support to `:connect`. On a remote host, install
+`nsm` with `git`, then run `:Nsm` inside the remote session.
 
 Requirements ~
 *nsm-requirements*
@@ -162,6 +195,12 @@ Requirements ~
 - `zoxide` on `PATH` for recent directories
 - `direnv` or `devenv` on `PATH` for projects with a `.envrc` or a `devenv.nix`
 
+Troubleshooting ~
+*nsm-health*
+
+Run `:checkhealth nsm` to check the command, Neovim, and optional tools.
+The check cannot confirm whether the UI supports the connect event.
+
 ------------------------------------------------------------------------------
 Class ~
 {nsm.Config}
@@ -170,18 +209,14 @@ Fields ~
 {scope} `(string|nil)` Only list rows under this directory.
 
 ------------------------------------------------------------------------------
-Class ~
-{nsm.PickOptions}
-Fields ~
-{sessions} `(boolean|nil)` Only list sessions.
-
-------------------------------------------------------------------------------
                                                                  *nsm.connect()*
                             `nsm.connect`({address})
 Attach the current UI to the Neovim server at `address`.
 
 Parameters ~
-{address} `(string)`
+{address} `(string)` Server socket address.
+Return ~
+`(string|nil)` error Connection error, or nil on success.
 
 ------------------------------------------------------------------------------
                                                                   *nsm.switch()*
@@ -216,7 +251,7 @@ Use it in a statusline. The name comes from `NSM_SESSION`, which `nsm` sets
 when it starts a server.
 
 Return ~
-`(string|nil)`
+`(string|nil)` name Current session name, or nil outside a session.
 
 ------------------------------------------------------------------------------
                                                                  *nsm.command()*
@@ -224,7 +259,7 @@ Return ~
 Run a `:Nsm` subcommand by name, or switch when the name is empty.
 
 Parameters ~
-{name} `(string)`
+{name} `(string)` Subcommand name, or an empty string to switch.
 
 ------------------------------------------------------------------------------
                                                                 *nsm.complete()*
@@ -232,9 +267,9 @@ Parameters ~
 Return the subcommands of `:Nsm` that start with what you typed.
 
 Parameters ~
-{arglead} `(string)`
+{arglead} `(string)` Prefix typed for the subcommand.
 Return ~
-`(string[])`
+`(string[])` names Subcommands that match the prefix.
 
 ------------------------------------------------------------------------------
                                                                    *nsm.setup()*
@@ -245,18 +280,9 @@ Leave the defaults alone when `opts` is missing. Pass `keymap = false` to
 remove the key of the plugin. A key that you own stays.
 
 Parameters ~
-{opts} `(nsm.Config|nil)`
-
-
-==============================================================================
-------------------------------------------------------------------------------
-                                                                    *nsm-health*
-Health check for nsm.
-
-Run it with `:checkhealth nsm`. It checks that these are available:
-
-- `nsm`, `bash`, and Neovim 0.12 `:connect`. A missing one is an error.
-- `git` and `zoxide`. A missing one is a warning.
+{opts} `(nsm.Config|nil)` Configuration options, or nil to keep current settings.
+Return ~
+`(string|nil)` error Mapping error, or nil on success.
 
 
  vim:tw=78:ts=8:noet:ft=help:norl:

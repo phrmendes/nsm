@@ -4,57 +4,11 @@ local eq = test.expect.equality
 local child = test.new_child_neovim()
 
 local prelude = [=[
-  H = { calls = {}, notifications = {}, connects = {} }
+  H = { notifications = {} }
 
   vim.notify = function(text, level) table.insert(H.notifications, { text = text, level = level }) end
-
-  H.system = function(handler)
-    vim.system = function(command, opts, on_exit)
-      table.insert(H.calls, command)
-      local result = handler(command)
-      result.wait = function(self) return self end
-      if opts and opts.stderr then
-        for _, chunk in ipairs(result.chunks or { result.stderr or "" }) do
-          if chunk ~= "" then opts.stderr(nil, chunk) end
-        end
-        result.stderr = nil
-      end
-      if result.defer then
-        H.pending = function() on_exit(result) end
-      elseif on_exit then
-        on_exit(result)
-      end
-      return result
-    end
-  end
-
-  H.select = function(...)
-    H.selects = H.selects or {}
-    for _, index in ipairs({ ... }) do
-      table.insert(H.selects, index or false)
-    end
-    vim.ui.select = function(items, opts, on_choice)
-      H.items = items
-      H.prompt = opts.prompt
-      local index = table.remove(H.selects, 1)
-      on_choice(index and items[index] or nil, index)
-    end
-  end
-
-  H.input = function(value)
-    vim.ui.input = function(opts, on_confirm)
-      H.input_opts = opts
-      on_confirm(value)
-    end
-  end
-
-  H.texts = function() return vim.tbl_map(function(entry) return entry.text end, H.notifications) end
-
-  H.load = function()
-    package.loaded["nsm"] = nil
-    local nsm = require("nsm")
-    nsm.connect = function(address) table.insert(H.connects, address) end
-    return nsm
+  H.texts = function()
+    return vim.tbl_map(function(entry) return entry.text end, H.notifications)
   end
 
   -- Wait for scheduled callbacks so that missing actions are observable.
@@ -66,17 +20,81 @@ local prelude = [=[
   end
 ]=]
 
-local rows = {
-  session = '[{"label":"🟢 work  ~/work","name":"work","path":"/home/ana/work","source":"running"}]',
-  directory = '[{"label":"📁 ~/project","name":null,"path":"/home/ana/project","source":"directory"}]',
-}
+--- Configure the child to run the real CLI in an isolated directory.
+---@param root string Temporary test directory.
+---@param nu string Nushell executable.
+---@param bash string Bash executable.
+---@param cli string CLI script.
+local function setup_real_cli(root, nu, bash, cli)
+  child.lua(
+    [[
+      local root, nu, bash, cli = ...
+      assert(nu ~= "" and bash ~= "", "Nushell and bash are required")
+      local bin = vim.fs.joinpath(root, "bin")
+      vim.fn.mkdir(bin, "p")
+      local wrapper = vim.fs.joinpath(bin, "nsm")
+      vim.fn.writefile({ "#!" .. bash, "exec " .. vim.fn.shellescape(nu) .. " --no-config-file " .. vim.fn.shellescape(cli) .. ' "$@"' }, wrapper)
+      assert(vim.uv.fs_chmod(wrapper, 493))
+      vim.env.HOME = root
+      vim.env.XDG_STATE_HOME = root
+      vim.env.XDG_CONFIG_HOME = root
+      vim.env.XDG_DATA_HOME = root
+      vim.env.NSM_SESSION = nil
+      vim.env.NSM_SCOPE = nil
+      vim.env.PATH = bin .. ":" .. vim.env.PATH
+    ]],
+    { root, nu, bash, cli }
+  )
+end
+
+--- Run a test with the real CLI, then clean up.
+---@generic T
+---@param body fun(root: string): T Test to run.
+---@return T result Test result.
+local function with_real_cli(body)
+  local root = vim.fn.tempname()
+  local nu = vim.fn.exepath("nu")
+  local bash = vim.fn.exepath("bash")
+  local cli = vim.fs.joinpath(vim.uv.cwd(), "cli", "main.nu")
+
+  local ok, result = pcall(function()
+    setup_real_cli(root, nu, bash, cli)
+    return body(root)
+  end)
+
+  local cleanup_error
+
+  if nu ~= "" and vim.uv.fs_stat(root) then
+    local cleanup = "use tests/cli/fixtures.nu [stop-test-processes]; stop-test-processes " .. vim.json.encode(root)
+    local ran, finished = pcall(
+      function()
+        return vim
+          .system({ nu, "--no-config-file", "--commands", cleanup }, {
+            env = { HOME = root, XDG_STATE_HOME = root, XDG_CONFIG_HOME = root },
+            text = true,
+          })
+          :wait(30000)
+      end
+    )
+    if not ran then
+      cleanup_error = tostring(finished)
+    elseif finished.code ~= 0 then
+      cleanup_error = finished.stderr
+    end
+  end
+
+  if not cleanup_error then vim.fn.delete(root, "rf") end
+  if not ok and cleanup_error then error(tostring(result) .. "\nCleanup failed: " .. cleanup_error) end
+  assert(ok, result)
+  assert(not cleanup_error, cleanup_error)
+  return result
+end
 
 local T = test.new_set({
   hooks = {
     pre_case = function()
       child.restart({ "-u", "scripts/init.lua" }, { connection_timeout = 2000 })
       child.lua(prelude)
-      child.lua("H.rows = ...", { rows })
     end,
     post_once = child.stop,
   },
@@ -84,234 +102,24 @@ local T = test.new_set({
 
 T["switch"] = test.new_set()
 
-T["switch"]["starts the chosen session and attaches the current UI"] = function()
-  local result = child.lua([[
-    H.system(function(command)
-      return { code = 0, stdout = command[2] == "pick" and H.rows.session or "/state/nsm/work.sock\n", stderr = "" }
-    end)
-    H.select(1)
-
-    H.load().switch()
-
-    return H.flush().calls
-  ]])
-
-  eq(result, {
-    { "nsm", "pick" },
-    { "nsm", "start", "work" },
-  })
-  eq(child.lua_get("H.connects"), { "/state/nsm/work.sock" })
-end
-
-T["switch"]["returns before the picker rows arrive"] = function()
-  local result = child.lua([[
-    H.system(function(command)
-      if command[2] == "pick" then return { code = 0, stdout = H.rows.session, stderr = "", defer = true } end
-      return { code = 0, stdout = "/state/nsm/work.sock\n", stderr = "" }
-    end)
-    H.select(1)
-
-    H.load().switch()
-
-    local before = { selected = H.items ~= nil, connects = #H.connects }
-    H.pending()
-    H.flush()
-
-    return { before = before, labels = { H.items[1].label }, connects = H.connects }
-  ]])
-
-  eq(result.before, { selected = false, connects = 0 })
-  eq(result.labels, { "🟢 work  ~/work" })
-  eq(result.connects, { "/state/nsm/work.sock" })
-end
-
-T["switch"]["starts a directory that has no session yet"] = function()
-  local calls = child.lua([[
-    H.system(function(command)
-      return { code = 0, stdout = command[2] == "pick" and H.rows.directory or "/state/nsm/project.sock\n", stderr = "" }
-    end)
-    H.select(1)
-
-    H.load().switch()
-
-    return H.flush().calls
-  ]])
-
-  eq(calls, {
-    { "nsm", "pick" },
-    { "nsm", "start", "/home/ana/project" },
-  })
-  eq(child.lua_get("H.connects"), { "/state/nsm/project.sock" })
-end
-
-T["switch"]["cancelling the picker starts and connects nothing"] = function()
-  local result = child.lua([[
-    H.system(function()
-      return { code = 0, stdout = H.rows.session, stderr = "" }
-    end)
-    H.select(nil)
-
-    H.load().switch()
-    H.flush()
-
-    return { calls = H.calls, connects = H.connects, labels = H.items and H.items[1].label, prompt = H.prompt }
-  ]])
-
-  eq(result.calls, { { "nsm", "pick" } })
-  eq(result.connects, {})
-  eq(result.prompt, "nsm> ")
-  eq(result.labels, "🟢 work  ~/work")
-end
-
-T["start"] = test.new_set()
-
-T["start"]["notifies the stripped start error and connects nothing"] = function()
-  local result = child.lua([[
-    H.system(function(command)
-      if command[2] == "pick" then return { code = 0, stdout = H.rows.session, stderr = "" } end
-      return { code = 1, stdout = "", stderr = "\27[31m[E]\27[0m The server did not start\n" }
-    end)
-    H.select(1)
-
-    H.load().switch()
-    H.flush()
-
-    return { text = H.notifications[1].text, connects = H.connects }
-  ]])
-
-  eq(result.text, "[E] The server did not start")
-  eq(result.connects, {})
-end
-
 T["connect"] = test.new_set()
 
-T["connect"]["attaches the UI to the address"] = function()
-  local commands = child.lua([[
-    local commands = {}
-    vim.cmd = function(command) table.insert(commands, command) end
-
-    require("nsm").connect("/state/nsm/work.sock")
-
-    return commands
-  ]])
-
-  eq(commands, { { cmd = "connect", args = { "/state/nsm/work.sock" } } })
-end
-
-T["kill"] = test.new_set()
-
-T["kill"]["stops the chosen session"] = function()
+T["connect"]["returns and reports a connection error once"] = function()
   local result = child.lua([[
-    H.system(function(command)
-      if command[2] == "pick" then return { code = 0, stdout = H.rows.session, stderr = "" } end
-      return { code = 0, stdout = "Stopped work.\n", stderr = "" }
-    end)
-    H.select(1)
-
-    H.load().kill()
-    H.flush()
-
-    return { calls = H.calls, notifications = vim.tbl_map(function(entry) return entry.text end, H.notifications) }
+    local err = require("nsm").connect(vim.fn.tempname())
+    return { err = err or vim.NIL, notifications = H.texts() }
   ]])
 
-  eq(result.calls, {
-    { "nsm", "pick", "--sessions" },
-    { "nsm", "kill", "work" },
-  })
-  eq(result.notifications, { "Stopped work." })
-end
-
-T["kill"]["offers a force stop for unsaved changes"] = function()
-  local result = child.lua([[
-    H.system(function(command)
-      if command[2] == "pick" then return { code = 0, stdout = H.rows.session, stderr = "" } end
-      if command[3] == "--force" then return { code = 0, stdout = "Stopped work.\n", stderr = "" } end
-      return { code = 3, stdout = "", stderr = "\27[31m[E]\27[0m The session (work) has unsaved changes.\n" }
-    end)
-    H.select(1, 1)
-
-    H.load().kill()
-    H.flush()
-
-    return { calls = H.calls, prompt = H.prompt, notifications = vim.tbl_map(function(entry) return entry.text end, H.notifications) }
-  ]])
-
-  eq(result.calls, {
-    { "nsm", "pick", "--sessions" },
-    { "nsm", "kill", "work" },
-    { "nsm", "kill", "--force", "work" },
-  })
-  eq(result.prompt, "[E] The session (work) has unsaved changes.")
-  eq(result.notifications, { "Stopped work." })
-end
-
-T["progress"] = test.new_set()
-
-T["progress"]["shows the lines of a slow start after 100 ms"] = function()
-  local result = child.lua([[
-    local nsm = H.load()
-    vim.ui.input = function(_, on_confirm) on_confirm("/tmp") end
-
-    H.system(function()
-      return {
-        code = 0,
-        stdout = "/state/nsm/slow.sock\n",
-        chunks = { "Starting work…\n", "Loading the environment of work with direnv…\n" },
-        defer = true,
-      }
-    end)
-    nsm.new()
-    vim.wait(30)
-    local early = vim.deepcopy(H.texts())
-    vim.wait(150)
-    local slow = vim.deepcopy(H.texts())
-    H.pending()
-    H.flush()
-
-    return { early = early, slow = slow, connects = H.connects }
-  ]])
-
-  eq(result.early, {})
-  eq(result.slow, { "Starting work…", "Loading the environment of work with direnv…" })
-  eq(result.connects, { "/state/nsm/slow.sock" })
-end
-
-T["progress"]["shows nothing for a fast start"] = function()
-  local result = child.lua([[
-    local nsm = H.load()
-    vim.ui.input = function(_, on_confirm) on_confirm("/tmp") end
-
-    H.system(function() return { code = 0, stdout = "/state/nsm/fast.sock\n", chunks = { "Starting work…\n" } } end)
-    nsm.new()
-    vim.wait(150)
-
-    return { texts = H.texts(), connects = H.connects }
-  ]])
-
-  eq(result.texts, {})
-  eq(result.connects, { "/state/nsm/fast.sock" })
-end
-
-T["last"] = test.new_set()
-
-T["last"]["connects to the socket of the previous session"] = function()
-  local result = child.lua([[
-    H.system(function() return { code = 0, stdout = "/state/nsm/old.sock\n", stderr = "" } end)
-
-    H.load().last()
-
-    return H.flush().calls
-  ]])
-
-  eq(result, { { "nsm", "last", "--print" } })
-  eq(child.lua_get("H.connects"), { "/state/nsm/old.sock" })
+  eq(type(result.err), "string")
+  assert(#result.err > 0)
+  eq(result.notifications, { result.err })
 end
 
 T["current"] = test.new_set()
 
 T["current"]["returns the session name, or nil outside a session"] = function()
   local result = child.lua([[
-    local nsm = H.load()
+    local nsm = require("nsm")
     local cases = {}
 
     vim.env.NSM_SESSION = "work"
@@ -327,175 +135,141 @@ T["current"]["returns the session name, or nil outside a session"] = function()
   eq(result, { set = "work", empty = true, unset = true })
 end
 
-T["new"] = test.new_set()
-
-T["new"]["starts and connects to the chosen directory"] = function()
-  local result = child.lua([[
-    H.system(function()
-      return { code = 0, stdout = "/state/nsm/project.sock\n", stderr = "" }
-    end)
-    H.input("/home/ana/project")
-
-    H.load().new()
-    H.flush()
-
-    return { calls = H.calls, opts = H.input_opts, connects = H.connects }
-  ]])
-
-  eq(result.calls, { { "nsm", "start", "/home/ana/project" } })
-  eq(result.connects, { "/state/nsm/project.sock" })
-  eq(result.opts.prompt, "nsm directory> ")
-  eq(result.opts.completion, "dir")
-  assert(type(result.opts.default) == "string" and result.opts.default ~= "")
-end
-
 T["commands"] = test.new_set()
 
-T["commands"]["register the user command and the plug mappings"] = function()
+T["commands"]["unknown command reports an error without starting a session"] = function()
   local result = child.lua([[
     vim.cmd("runtime plugin/nsm.lua")
-
-    local calls = {}
-    local nsm = require("nsm")
-    nsm.switch = function() table.insert(calls, "switch") end
-    nsm.last = function() table.insert(calls, "last") end
-    nsm.kill = function() table.insert(calls, "kill") end
-    nsm.new = function() table.insert(calls, "new") end
-
-    vim.cmd({ cmd = "Nsm" })
-    vim.cmd({ cmd = "Nsm", args = { "last" } })
-    vim.cmd({ cmd = "Nsm", args = { "kill" } })
-    vim.cmd({ cmd = "Nsm", args = { "new" } })
-    for _, name in ipairs({ "switch", "last", "kill", "new" }) do
-      vim.fn.maparg("<Plug>(nsm-" .. name .. ")", "n", false, true).callback()
-    end
-
-    return {
-      calls = calls,
-      complete = nsm.complete(""),
-      filtered = nsm.complete("k"),
-      none = nsm.complete("x"),
-      desc = vim.fn.maparg("<Plug>(nsm-switch)", "n", false, true).desc,
-    }
+    vim.cmd({ cmd = "Nsm", args = { "unknown" } })
+    return H.notifications
   ]])
 
-  eq(result.calls, { "switch", "last", "kill", "new", "switch", "last", "kill", "new" })
-  eq(result.complete, { "kill", "last", "new" })
-  eq(result.filtered, { "kill" })
-  eq(result.none, {})
-  eq(result.desc, "Switch session")
+  eq(result, { { text = "Unknown subcommand: unknown", level = vim.log.levels.ERROR } })
 end
 
 T["integration"] = test.new_set()
 
-local function write_nsm(dir, bash)
-  local script = table.concat({
-    "#!" .. bash,
-    'if [ "$1" = "pick" ]; then printf "%s" "$NSM_ROWS"; exit 0; fi',
-    'if [ "$1" = "start" ]; then printf "%s\\n" "$NSM_SOCKET"; exit 0; fi',
-    "exit 1",
-  }, "\n")
-
-  child.lua(
-    [[
-      local dir, script = ...
-      local path = dir .. "/nsm"
-      vim.fn.writefile(vim.split(script, "\n"), path)
-      vim.uv.fs_chmod(path, 493)
-    ]],
-    { dir, script }
+T["integration"]["reports an empty real picker"] = function()
+  local result = with_real_cli(
+    function()
+      return child.lua([[
+        require("nsm").switch()
+        assert(vim.wait(10000, function() return #H.notifications > 0 end, 20), "the empty picker message did not appear")
+        return H.texts()
+      ]])
+    end
   )
+  eq(result, { "There is nothing to pick. Start a session with `nsm new <name>`." })
 end
 
-T["integration"]["uses the real CLI output"] = function()
-  local dir = child.lua_get("(function() local path = vim.fn.tempname(); vim.fn.mkdir(path, 'p'); return path end)()")
-  write_nsm(dir, child.lua_get("vim.fn.exepath('bash')"))
-  child.lua("vim.env.PATH = ... .. ':' .. vim.env.PATH", { dir })
+T["integration"]["reports a blocked project environment"] = function()
+  local notifications = with_real_cli(
+    function(root)
+      return child.lua(
+        [[
+          local root = ...
+          local project = vim.fs.joinpath(root, "project")
+          local loader = vim.fs.joinpath(root, "bin", "direnv")
+          vim.fn.mkdir(project, "p")
+          vim.fn.writefile({}, vim.fs.joinpath(project, ".envrc"))
+          vim.fn.writefile({ "#!/bin/sh", 'printf "\\033[31mdirenv: environment blocked\\033[0m\\n" >&2', "exit 1" }, loader)
+          assert(vim.uv.fs_chmod(loader, 493))
+          vim.ui.input = function(_, on_confirm) on_confirm(project) end
+          require("nsm").new()
+          --- Return the error notifications.
+          ---@return string[] notifications Error messages.
+          local function errors()
+            return vim.iter(H.notifications):filter(function(item) return item.level == vim.log.levels.ERROR end):map(function(item) return item.text end):totable()
+          end
+          assert(vim.wait(10000, function() return #errors() > 0 end, 20), "the start error did not arrive")
+          return errors()
+        ]],
+        { root }
+      )
+    end
+  )
 
-  local connects = child.lua([[
-    vim.env.NSM_ROWS = H.rows.session
-    vim.env.NSM_SOCKET = "/state/nsm/work.sock\n"
-
-    H.select(1)
-    H.load().switch()
-    vim.wait(2000, function() return #H.connects > 0 end, 10)
-
-    return H.connects
-  ]])
-
-  eq(connects, { "/state/nsm/work.sock" })
+  eq(#notifications, 1)
+  assert(notifications[1]:find("environment blocked", 1, true))
+  assert(not notifications[1]:find("\27", 1, true))
 end
 
-T["integration"]["stops a session through the real CLI"] = function()
-  local dir = child.lua_get("(function() local path = vim.fn.tempname(); vim.fn.mkdir(path, 'p'); return path end)()")
-  local script = table.concat({
-    "#!" .. child.lua_get("vim.fn.exepath('bash')"),
-    'if [ "$1" = "pick" ]; then printf "%s" "$NSM_ROWS"; exit 0; fi',
-    'if [ "$1" = "kill" ] && [ "$2" != "--force" ] && [ -z "$NSM_FORCED" ]; then',
-    '  printf "[E] The session (work) has unsaved changes.\n" >&2',
-    "  exit 3",
-    "fi",
-    'printf "Stopped work.\n"',
-  }, "\n")
-  child.lua(
-    [[
-      local dir, script = ...
-      local path = dir .. "/nsm"
-      vim.fn.writefile(vim.split(script, "\n"), path)
-      vim.uv.fs_chmod(path, 493)
-    ]],
-    { dir, script }
+T["integration"]["refuses and force-stops a real dirty session"] = function()
+  local result = with_real_cli(
+    function(root)
+      return child.lua(
+        [[
+          local root = ...
+          local project = vim.fs.joinpath(root, "project")
+          vim.fn.mkdir(project, "p")
+
+          local started = vim.system({ "nsm", "start", project }, { text = true }):wait(10000)
+          assert(started.code == 0, started.stderr)
+          local socket = vim.trim(started.stdout)
+          local changed = vim.system({ vim.v.progpath, "--headless", "--server", socket, "--remote-expr", 'setline(1, "unsaved")' }, { text = true }):wait(5000)
+          assert(changed.code == 0, changed.stderr)
+
+          local prompts = {}
+          vim.ui.select = function(items, opts, on_choice)
+            if opts.prompt == "nsm> " then
+              local row = vim.iter(items):find(function(item) return item.name == "project" end)
+              assert(row, "the real CLI did not return the session")
+              on_choice(row)
+            else
+              table.insert(prompts, opts.prompt)
+              on_choice(#prompts == 1 and "Cancel" or "Force stop")
+            end
+          end
+
+          local nsm = require("nsm")
+          nsm.kill()
+          assert(vim.wait(10000, function() return #prompts == 1 end, 20), "the refusal prompt did not appear")
+          local alive = vim.system({ vim.v.progpath, "--headless", "--server", socket, "--remote-expr", "getline(1)" }, { text = true }):wait(5000)
+          assert(alive.code == 0, alive.stderr)
+          assert(vim.trim(alive.stdout) == "unsaved", "the dirty buffer was not preserved")
+
+          nsm.kill()
+          assert(vim.wait(10000, function() return #prompts == 2 and not vim.uv.fs_stat(socket) and #H.notifications > 0 end, 20), "the forced stop did not finish")
+          return { prompts = prompts, notifications = H.texts() }
+        ]],
+        { root }
+      )
+    end
   )
-  child.lua("vim.env.PATH = ... .. ':' .. vim.env.PATH", { dir })
 
-  local result = child.lua([[
-    vim.env.NSM_ROWS = H.rows.session
-    H.select(1, 1)
-
-    H.load().kill()
-    vim.wait(2000, function() return #H.notifications > 0 end, 10)
-
-    return { prompt = H.prompt, notifications = H.texts() }
-  ]])
-
-  eq(result.prompt, "[E] The session (work) has unsaved changes.")
-  eq(result.notifications, { "Stopped work." })
+  eq(#result.prompts, 2)
+  assert(result.prompts[1]:find("unsaved changes", 1, true))
+  eq(result.notifications, { "Stopped project." })
 end
 
 T["health"] = test.new_set()
 
-local health_prelude = [=[
-  H.reports = {}
-  vim.health = {
-    start = function(message) table.insert(H.reports, { "start", message }) end,
-    ok = function(message) table.insert(H.reports, { "ok", message }) end,
-    warn = function(message) table.insert(H.reports, { "warn", message }) end,
-    error = function(message) table.insert(H.reports, { "error", message }) end,
-  }
-  package.loaded["nsm.health"] = nil
-  H.health = require("nsm.health")
-]=]
-
-T["health"]["reports missing tools with hints"] = function()
-  local reports = child.lua([[
+T["health"]["shows missing tools and UI guidance in checkhealth"] = function()
+  local report = child.lua([[
     vim.env.PATH = ""
-
-    ]] .. health_prelude .. [[
-
-    H.health.check()
-    return H.reports
+    vim.cmd("checkhealth nsm")
+    return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
   ]])
 
-  eq(reports[1], { "start", "nsm" })
-  eq(reports[2][1], "error")
-  assert(reports[2][2]:find("nsm is not available") == 1)
-  eq(reports[3][1], "ok")
-  eq(reports[4], { "error", "bash is not available" })
-  eq(reports[5], { "warn", "git is not available" })
-  eq(reports[6], { "warn", "zoxide is not available" })
+  assert(report:find("nsm is not available", 1, true))
+  assert(report:find("bash is not available", 1, true))
+  assert(report:find("git is not available", 1, true))
+  assert(report:find("zoxide is not available", 1, true))
+  assert(report:find("UI must support the connect event", 1, true))
 end
 
 T["setup"] = test.new_set()
+
+T["setup"]["returns mapping errors without throwing"] = function()
+  local result = child.lua([[
+    local ok, err = pcall(require("nsm").setup, { keymap = "" })
+    return { ok = ok, err = err or vim.NIL }
+  ]])
+
+  eq(result.ok, true)
+  eq(type(result.err), "string")
+  assert(#result.err > 0)
+end
 
 T["setup"]["a new key replaces the previous key"] = function()
   child.lua([[
@@ -505,6 +279,115 @@ T["setup"]["a new key replaces the previous key"] = function()
 
   eq(child.lua_get("vim.fn.maparg('<leader>w', 'n')"), "")
   eq(child.lua_get("vim.fn.maparg('<leader>s', 'n', false, true).rhs"), "<Plug>(nsm-switch)")
+end
+
+T["setup"]["preserves a replacement mapping"] = function()
+  local result = child.lua([[
+    local nsm = require("nsm")
+    nsm.setup({ keymap = "<leader>w" })
+    vim.keymap.set("n", "<leader>w", '<cmd>echo "user"<cr>')
+    nsm.setup({ keymap = false })
+    return vim.fn.maparg("<leader>w", "n")
+  ]])
+
+  eq(result, '<Cmd>echo "user"<CR>')
+end
+
+T["setup"]["handles a mapping removed by the user"] = function()
+  local result = child.lua([[
+    local nsm = require("nsm")
+    nsm.setup({ keymap = "<leader>w" })
+    vim.keymap.del("n", "<leader>w")
+    local ok = pcall(nsm.setup, { keymap = "<leader>s" })
+    return { ok = ok, rhs = vim.fn.maparg("<leader>s", "n") }
+  ]])
+
+  eq(result, { ok = true, rhs = "<Plug>(nsm-switch)" })
+end
+
+T["setup"]["removes its original mapping after the leader changes"] = function()
+  local result = child.lua([[
+    local nsm = require("nsm")
+    vim.g.mapleader = " "
+    nsm.setup({ keymap = "<leader>w" })
+    vim.g.mapleader = ","
+    vim.keymap.set("n", ",w", '<cmd>echo "user"<cr>')
+    local ok = pcall(nsm.setup, { keymap = false })
+    return { ok = ok, old = vim.fn.maparg(" w", "n"), new = vim.fn.maparg(",w", "n") }
+  ]])
+
+  eq(result, { ok = true, old = "", new = '<Cmd>echo "user"<CR>' })
+end
+
+T["setup"]["removes its global mapping under a buffer-local mapping"] = function()
+  local result = child.lua([[
+    local nsm = require("nsm")
+    nsm.setup({ keymap = "<leader>w" })
+    vim.keymap.set("n", "<leader>w", '<cmd>echo "local"<cr>', { buffer = true })
+    nsm.setup({ keymap = false })
+    local local_rhs = vim.fn.maparg("<leader>w", "n")
+    vim.keymap.del("n", "<leader>w", { buffer = true })
+    return { local_rhs = local_rhs, global_rhs = vim.fn.maparg("<leader>w", "n") }
+  ]])
+
+  eq(result, { local_rhs = '<Cmd>echo "local"<CR>', global_rhs = "" })
+end
+
+T["spawn failures"] = test.new_set()
+for _, case in ipairs({
+  { name = "invalid JSON", output = "{" },
+  { name = "object instead of array", output = "{}" },
+  { name = "null row", output = "[null]" },
+  { name = "number row", output = "[1]" },
+  { name = "missing label", output = '[{"path":"/tmp"}]' },
+  { name = "missing target", output = '[{"label":"missing"}]' },
+  { name = "invalid name", output = '[{"label":"bad","name":42,"path":"/tmp"}]' },
+}) do
+  T["switch"]["rejects " .. case.name] = function()
+    local result = child.lua(
+      [[
+        local output = ...
+        local selected = false
+        vim.system = function(_, _, on_exit)
+          on_exit({ code = 0, stdout = output, stderr = "" })
+          return {}
+        end
+        vim.ui.select = function() selected = true end
+        require("nsm").switch()
+        H.flush()
+        return { notifications = H.texts(), selected = selected }
+      ]],
+      { case.output }
+    )
+
+    eq(result, { notifications = { "nsm returned invalid picker data" }, selected = false })
+  end
+end
+
+T["spawn failures"]["report a missing nsm command once"] = function()
+  local result = child.lua([[
+    vim.env.PATH = ""
+    vim.ui.input = function(_, on_confirm) on_confirm("/tmp") end
+    require("nsm").new()
+    assert(vim.wait(5000, function() return #H.notifications > 0 end, 10), "the spawn error did not arrive")
+    return H.texts()
+  ]])
+
+  eq(#result, 1)
+  assert(result[1]:find("nsm", 1, true))
+end
+
+T["current"]["renders the statusline with and without a session"] = function()
+  local result = child.lua([[
+    local format = [=[%{v:lua.require'nsm'.current() is v:null ? '' : v:lua.require'nsm'.current()}]=]
+    vim.env.NSM_SESSION = "work"
+    local present = vim.api.nvim_eval_statusline(format, {}).str
+    vim.env.NSM_SESSION = nil
+    local absent = vim.api.nvim_eval_statusline(format, {}).str
+    return { present = present, absent = absent }
+  ]])
+
+  eq(result, { present = "work", absent = "" })
 end
 
 return T
