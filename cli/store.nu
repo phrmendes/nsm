@@ -1,3 +1,5 @@
+# nu-lint-ignore-file: block_brace_spacing, max_positional_params, redundant_ignore
+
 use lib.nu [fail]
 
 # Return the directory of the nsm state.
@@ -29,8 +31,12 @@ def migrate-store []: nothing -> nothing {
     let version = run-sql 'select user_version from pragma_user_version' | first | get user_version
 
     if $version < 1 {
-        run-sql 'update sessions set attached_at = attached_at * 1000000000 where attached_at is not null'
-        | ignore
+        run-sql 'create table if not exists nsm_migrations (version integer primary key)' | ignore
+        run-sql 'create trigger if not exists nsm_migrate_attached_at after insert on nsm_migrations
+            when new.version = 1 begin
+                update sessions set attached_at = attached_at * 1000000000 where attached_at is not null;
+            end' | ignore
+        run-sql 'insert or ignore into nsm_migrations (version) values (1)' | ignore
         run-sql 'pragma user_version = 1' | ignore
     }
 }
@@ -65,9 +71,35 @@ export def create-store []: nothing -> nothing {
         fail $"Cannot create (get-state-dir): ($err.msg)"
     }
 
-    if not (get-db-file | path exists) {
-        [[seed]; [0]] | into sqlite (get-db-file) --table-name seed
-        run-sql 'drop table seed' | ignore
+    let initializing = not (get-db-file | path exists)
+    if $initializing {
+        try {
+            [[seed]; [0]] | into sqlite (get-db-file) --table-name seed
+        } catch {|err|
+            if not (get-db-file | path exists) { error make $err }
+        }
+    }
+
+    mut ready = false
+    mut last_error = {msg: 'Cannot initialize the sessions database.'}
+
+    for _ in 1..500 {
+        let failure = try {
+            run-sql 'select 1' | ignore
+            null
+        } catch {|err| $err }
+        if $failure == null {
+            $ready = true
+            break
+        }
+        $last_error = $failure
+        sleep 10ms
+    }
+
+    if not $ready { error make $last_error }
+
+    if $initializing {
+        run-sql 'drop table if exists seed' | ignore
     }
 
     run-sql 'create table if not exists sessions (
@@ -78,7 +110,26 @@ export def create-store []: nothing -> nothing {
         attached_at integer
     )' | ignore
 
+    run-sql 'create table if not exists session_locks (
+        name text primary key,
+        owner integer not null,
+        token text not null
+    )' | ignore
+
     migrate-store
+}
+
+# Claim a lock when it has no owner, and return its current owner.
+export def claim-lock [name: string, owner: int, token: string]: nothing -> oneof<record<owner: int, token: string>, nothing> {
+    run-sql 'insert into session_locks (name, owner, token) values (:name, :owner, :token)
+        on conflict (name) do nothing' --params {name: $name, owner: $owner, token: $token} | ignore
+
+    run-sql 'select owner, token from session_locks where name = :name' --params {name: $name} | get --optional 0
+}
+
+# Release a lock only when its token still matches.
+export def release-lock [name: string, token: string]: nothing -> nothing {
+    run-sql 'delete from session_locks where name = :name and token = :token' --params {name: $name, token: $token} | ignore
 }
 
 # Return the session with a name, or fail.

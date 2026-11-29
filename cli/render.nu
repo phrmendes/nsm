@@ -19,8 +19,25 @@ def get-width []: nothing -> int {
     $columns
 }
 
-# Return the text of the sessions table, or a message when there are no sessions.
-export def format-sessions [sessions: table<name: string, path: string, attached_at: oneof<int, nothing>, active: bool>]: nothing -> string {
+# Return the sessions as a table or JSON. JSON rows must include a socket.
+export def format-sessions [--json]: table<name: string, path: string, attached_at: oneof<int, nothing>, active: bool> -> string {
+    let sessions = $in
+    if $json {
+        return (
+            $sessions
+            | each {|session|
+                {
+                    name: $session.name
+                    path: $session.path
+                    socket: $session.socket
+                    status: (if $session.active { 'active' } else { 'inactive' })
+                    attached_at: (if $session.attached_at == null { null } else { $session.attached_at | into datetime | format date %+ })
+                }
+            }
+            | to json
+        )
+    }
+
     if ($sessions | is-empty) {
         return 'No sessions yet. Use nsm attach <directory> to start one.'
     }
@@ -30,24 +47,9 @@ export def format-sessions [sessions: table<name: string, path: string, attached
         {
             name: $session.name
             status: (if $session.active { '● active' } else { '○ inactive' })
-            path: (get-display-path $session.path)
+            path: ($session.path | get-display-path)
             attached: (if $session.attached_at == null { 'never' } else { $session.attached_at | into datetime | date humanize })
         }
     }
     | table --width (get-width)
-}
-
-# Return the sessions as JSON with their status and their last attach time.
-export def format-sessions-json [sessions: table<name: string, path: string, socket: string, attached_at: oneof<int, nothing>, active: bool>]: nothing -> string {
-    $sessions
-    | each {|session|
-        {
-            name: $session.name
-            path: $session.path
-            socket: $session.socket
-            status: (if $session.active { 'active' } else { 'inactive' })
-            attached_at: (if $session.attached_at == null { null } else { $session.attached_at | into datetime | format date '%+' })
-        }
-    }
-    | to json
 }

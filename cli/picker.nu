@@ -1,3 +1,5 @@
+# nu-lint-ignore-file: block_brace_spacing
+
 use config.nu [get-config]
 use lib.nu [fail get-project-path warn]
 use server.nu [is-alive]
@@ -7,15 +9,16 @@ const PROJECT_DEPTH = 4
 const ZOXIDE_LIMIT = 5
 
 # Return the icon of a row source, or the directory icon.
-def get-icon [source: string, icons: record<running: string, stored: string, directory: string>]: nothing -> string {
+def get-icon [source: string]: record<running: string, stored: string, directory: string> -> string {
+    let icons = $in
     $icons | get --optional $source | default $icons.directory
 }
 
 # Return the label of a row: its icon, its path, and the zoxide tag.
 def get-label [row: record<path: string, source: string>, options: record<icons: record<running: string, stored: string, directory: string>, roots: list<string>>]: nothing -> string {
-    let icon = get-icon $row.source $options.icons
-    let path = get-project-path $row.path $options.roots
-    let suffix = if $row.source == 'zoxide' { ' [Z]' } else { '' }
+    let icon = $options.icons | get-icon $row.source
+    let path = get-project-path $row.path ...$options.roots
+    let suffix = if $row.source == zoxide { ' [Z]' } else { '' }
 
     $"($icon) ($path)($suffix)"
 }
@@ -67,9 +70,8 @@ def list-session-rows [exclude: string, options: record<icons: record<running: s
 }
 
 # Return the picker rows of directories that are not sessions.
-def make-directory-rows [paths: list<string>, source: string, options: record<icons: record<running: string, stored: string, directory: string>, roots: list<string>>]: nothing -> table<label: string, name: oneof<string, nothing>, path: string, source: string> {
-    $paths
-    | uniq
+def make-directory-rows [source: string, options: record<icons: record<running: string, stored: string, directory: string>, roots: list<string>>]: list<string> -> table<label: string, name: oneof<string, nothing>, path: string, source: string> {
+    uniq
     | wrap path
     | insert name null
     | insert source $source
@@ -79,7 +81,7 @@ def make-directory-rows [paths: list<string>, source: string, options: record<ic
 
 # Return the session name of a picker row, or its directory when the row has no session.
 export def get-pick-target [row: record<name: oneof<string, nothing>, path: string>]: nothing -> string {
-    let name = $row.name | default ''
+    let name = $row.name
 
     if ($name | is-empty) {
         $row.path
@@ -90,16 +92,13 @@ export def get-pick-target [row: record<name: oneof<string, nothing>, path: stri
 
 # Pick a row with a fuzzy list, and return its session name, its directory, or nothing on cancel.
 export def pick-candidate [--exclude: string = '', --sessions, --scope: string = '']: nothing -> oneof<string, nothing> {
-    let picked = try {
-        list-candidates --exclude $exclude --sessions=$sessions --scope $scope
-        | input list --fuzzy --display label --no-footer 'nsm> '
-    } catch {|err|
-        if (list-candidates --exclude $exclude --sessions=$sessions --scope $scope | is-empty) {
-            fail 'There is nothing to pick. Start a session with `nsm new <name>`.'
-        }
+    let candidates = list-candidates --exclude $exclude --sessions=$sessions --scope $scope
 
-        error make {msg: $err.msg}
+    if ($candidates | is-empty) {
+        fail 'There is nothing to pick. Start a session with `nsm new <name>`.'
     }
+
+    let picked = $candidates | input list --fuzzy --display label --no-footer 'nsm> '
 
     if $picked == null {
         return null
@@ -133,7 +132,7 @@ export def list-candidates [--exclude: string = '', --sessions, --scope: string 
     let known = list-session-rows $exclude $options
 
     if $sessions {
-        return ($known | where {|row| in-scope $row.path $scope })
+        return ($known | where (in-scope $it.path $scope))
     }
 
     let roots = $config.projects | each {|root| $root | path expand }
@@ -143,19 +142,20 @@ export def list-candidates [--exclude: string = '', --sessions, --scope: string 
         {||
             list-projects
             | where { ($in | path exists) and $in not-in $known.path }
-            | make-directory-rows $in 'directory' $options
+            | make-directory-rows directory $options
         }
         {||
             list-zoxide
-            | where {|path|
+            | where {
+                let path = $in
                 ($path | path exists) and $path not-in $known.path and (not ($roots | any {|root| in-scope $path $root }))
             }
             | first $ZOXIDE_LIMIT
-            | make-directory-rows $in 'zoxide' $options
+            | make-directory-rows zoxide $options
         }
     ]
 
     $sources
     | each --flatten {|source| do $source }
-    | where {|row| in-scope $row.path $scope }
+    | where (in-scope $it.path $scope)
 }

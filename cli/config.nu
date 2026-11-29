@@ -1,9 +1,9 @@
 use lib.nu [fail get-display-path]
 
 const DEFAULT_ICONS = {
-    running: '🟢'
-    stored: '⚫'
-    directory: '📁'
+    running: 🟢
+    stored: ⚫
+    directory: 📁
 }
 
 const DEFAULT_START = {
@@ -32,17 +32,15 @@ export def get-config []: nothing -> record<projects: list<string>, icons: recor
     let user = try {
         open $file
     } catch {|err|
-        fail $'Cannot read (get-display-path $file): ($err.msg)'
+        fail $'Cannot read ($file | get-display-path): ($err.msg)'
     }
 
-    let projects = $user | get --optional projects | default []
+    let projects = $user.projects? | default []
 
     {
         projects: $projects
         icons: ($DEFAULT_ICONS | merge ($user.icons? | default {}))
-        restore: {
-            file: ($user | get --optional restore.file)
-        }
+        restore: {file: $user.restore?.file?}
         start: ($DEFAULT_START | merge ($user.start? | default {}))
     }
 }

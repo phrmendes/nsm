@@ -1,9 +1,10 @@
 use completions.nu [get-completions]
 use lib.nu [EXIT_UNSAVED fail report-error warn]
 use picker.nu [list-candidates pick-candidate]
-use render.nu [format-sessions format-sessions-json]
+use render.nu [format-sessions]
 use server.nu [
     connect-session
+    create-and-connect
     get-dirty-sessions
     has-unsaved-changes
     is-alive
@@ -13,17 +14,15 @@ use server.nu [
 use names.nu [check-name]
 use store.nu [
     create-store
-    find-session
     get-previous-session-name
     get-session
     list-session-names
     list-sessions
-    save-session
     touch-session
 ]
 use version.nu [VERSION]
 
-$env.config = ($env.config | upsert error_style 'short')
+$env.config = ($env.config | upsert error_style short)
 
 # Run a closure against the session store, and report its failure.
 def run-command [body: closure]: nothing -> nothing {
@@ -43,7 +42,7 @@ def kill-all [force: bool]: nothing -> nothing {
     }
 
     if not $force {
-        let dirty = get-dirty-sessions $sessions
+        let dirty = $sessions | get-dirty-sessions
 
         if ($dirty | is-not-empty) {
             fail $'These sessions have unsaved changes: ($dirty | str join ", "). Save them, or run `nsm kill --all --force`.' --code $EXIT_UNSAVED
@@ -68,10 +67,10 @@ def kill-one [target: string, force: bool]: nothing -> nothing {
 
 # Return the `main` commands of this file with their short forms and parameters.
 def get-commands []: nothing -> table<name: string, short: oneof<string, nothing>, parameters: list<record<name: string, kind: string, shape: oneof<string, nothing>, short: oneof<string, nothing>, optional: bool>>> {
-    let aliases = scope aliases | where {|alias| $alias.name starts-with 'main ' }
+    let aliases = scope aliases | where name starts-with 'main '
 
     scope commands
-    | where {|command| $command.name starts-with 'main ' }
+    | where name starts-with 'main '
     | each {|command|
         let short = $aliases | where expansion == $command.name | get --optional 0.name
 
@@ -160,18 +159,11 @@ def "main new" [
 
         let directory = $path | default $env.PWD | path expand
 
-        if ($directory | path type) != 'dir' {
+        if ($directory | path type) != dir {
             fail $'($directory) is not a directory.'
         }
 
-        let existing = find-session $name
-
-        if $existing != null and (is-alive $existing.socket) {
-            fail $'The session ($name) is already running.'
-        }
-
-        save-session $name $directory | ignore
-        connect-session $name
+        create-and-connect $name $directory
     }
 }
 
@@ -186,12 +178,7 @@ def "main list" [
         let sessions = list-sessions
         | insert active {|session| is-alive $session.socket }
 
-        if $json {
-            print (format-sessions-json $sessions)
-            return
-        }
-
-        print (format-sessions $sessions)
+        print ($sessions | format-sessions --json=$json)
     }
 }
 
@@ -201,7 +188,7 @@ def "main pick" [
     --scope: string = '' # Only list rows under this directory
 ]: nothing -> nothing {
     run-command {
-        let exclude = $env.NSM_SESSION? | default {|| ''}
+        let exclude = $env.NSM_SESSION? | default {|| '' }
         let rows = list-candidates --exclude $exclude --sessions=$sessions --scope $scope
 
         $rows | to json

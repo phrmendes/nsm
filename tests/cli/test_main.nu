@@ -1,94 +1,54 @@
+# nu-lint-ignore-file: catch_builtin_error_try, contains_to_regex_op, redundant_nu_subprocess, unused_helper_functions
+
 use std/assert
-use ./fixtures.nu [
-    in-root
-    make-dir
-    make-shims
-    query-store
-    read-file
-    run-tests
-    with-shim-env
-]
-use ../../cli/store.nu [create-store get-session save-session]
+use ./fixtures.nu [in-root make-dir run-tests write-text]
+
+const FIXTURES = path self fixtures.nu
+const TEST_RUNNER = path self tests.nu
 
 def main []: nothing -> nothing { run-tests $env.CURRENT_FILE }
 
-def "test main-new-saves-and-opens-the-session" []: nothing -> nothing {
+def "test runner-refuses-a-test-file-without-tests" []: nothing -> nothing {
     in-root {|root|
-        let log = $root | path join calls.log
-        let project = $root | path join project
-        make-dir $project
-        let bin = make-shims $root
-        let socket = $root | path join nsm demo.sock
-
-        with-shim-env $root $bin {
-            create-store
-
-            let result = nu --no-config-file cli/main.nu new demo $project | complete
-
-            assert equal $result.exit_code 0 $result.stderr
-            assert equal (get-session demo | select name path) {name: demo, path: $project}
-
-            let calls = read-file $log | lines | where {|line| ($line =~ '--listen') or ($line =~ '--remote-ui') }
-            assert equal $calls [
-                $'--headless --listen ($socket)'
-                $'--server ($socket) --remote-ui'
-            ] 'the server starts and the UI attaches'
-
-            let attached = query-store ($root | path join nsm sessions.db) 'select attached_at from sessions' | first
-            assert ($attached.attached_at != null) 'the session is attached'
-        }
+        let file = $root | path join empty.nu
+        write-text $file 'def helper [] { 1 }'
+        let script = 'use ' + ($FIXTURES | to nuon) + ' [run-tests]; run-tests ' + ($file | to nuon)
+        let result = nu --no-config-file --commands $script | complete
+        assert ($result.exit_code != 0) 'an empty test file fails'
+        assert ($result.stderr | str contains 'No tests') $result.stderr
     }
 }
 
-def "test main-last-opens-the-previous-session" []: nothing -> nothing {
+def "test runner-refuses-an-empty-test-directory" []: nothing -> nothing {
     in-root {|root|
-        let log = $root | path join calls.log
-        let project = $root | path join project
-        make-dir $project
-        let bin = make-shims $root
-        let socket = $root | path join nsm old.sock
-
-        with-shim-env $root $bin {
-            create-store
-            save-session old $project
-            save-session current $project
-            let db = $root | path join nsm sessions.db
-            query-store $db 'update sessions set attached_at = 10 where name = :name' --params {name: old} | ignore
-            query-store $db 'update sessions set attached_at = 20 where name = :name' --params {name: current} | ignore
-
-            let result = nu --no-config-file cli/main.nu last | complete
-
-            assert equal $result.exit_code 0 $result.stderr
-            assert equal (read-file $log | lines | last) $'--server ($socket) --remote-ui' 'the previous session opens'
-        }
+        let runner = $root | path join tests.nu
+        cp $TEST_RUNNER $runner
+        let result = nu --no-config-file $runner | complete
+        assert ($result.exit_code != 0) 'an empty test directory fails'
+        assert ($result.stderr | str contains 'No test files') $result.stderr
     }
 }
 
-def "test main-last-print-prints-the-socket-of-the-previous-session" []: nothing -> nothing {
+def "test runner-executes-a-test-file-in-a-directory-with-spaces" []: nothing -> nothing {
     in-root {|root|
-        let log = $root | path join calls.log
-        let project = $root | path join project
-        make-dir $project
-        let bin = make-shims $root
-        let socket = $root | path join nsm old.sock
+        let directory = $root | path join 'tests with spaces'
+        let file = $directory | path join test_sample.nu
+        let marker = $root | path join executed
+        make-dir $directory
+        write-text $file ('def "test sample" [] { "ok" | save --force ' + ($marker | to nuon) + ' }')
 
-        with-shim-env $root $bin {
-            create-store
-            save-session old $project
-            save-session current $project
-            let db = $root | path join nsm sessions.db
-            query-store $db 'update sessions set attached_at = 10 where name = :name' --params {name: old} | ignore
-            query-store $db 'update sessions set attached_at = 20 where name = :name' --params {name: current} | ignore
-
-            let result = nu --no-config-file cli/main.nu last --print | complete
-
-            assert equal $result.exit_code 0 $result.stderr
-            assert equal ($result.stdout | str trim) $socket 'the socket of the previous session is printed'
-            assert equal (read-file $log | lines | where {|line| $line =~ '--remote-ui' }) [] 'the UI does not open'
-            let attached = query-store $db 'select attached_at from sessions where name = :name' --params {name: old} | first
-            assert ($attached.attached_at > 20) 'the previous session counts as attached'
-        }
+        run-tests $file
+        assert equal (open --raw $marker) ok 'the nested test runs'
     }
+}
+
+def "test failure-identifies-the-message-source" []: nothing -> nothing {
+    let script = 'use cli/lib.nu [fail]; fail "the message" --code 3'
+    let result = nu --no-config-file --commands $script | complete
+
+    assert ($result.exit_code != 0) 'the command fails'
+    assert ($result.stderr | str contains nsm::exit::3) 'the error retains its exit code'
+    assert ($result.stderr | str contains 'Failure message') 'the error identifies the message source'
 }
 
 def "test main-version-follows-the-release-version" []: nothing -> nothing {

@@ -1,15 +1,17 @@
+# nu-lint-ignore-file: error_make_for_non_fatal, exit_only_in_main
+
 # Exit code of a command that refused a change because of unsaved buffers.
 export const EXIT_UNSAVED = 3
 
 # Return the exit code that a caught error carries, or 1.
 def get-exit-code [err: record]: nothing -> int {
-    let code = $err | get --optional details.code
+    let code = $err.details?.code?
 
     if $code == null or not ($code =~ '^nsm::exit::[0-9]+$') {
         return 1
     }
 
-    $code | str replace 'nsm::exit::' '' | into int
+    $code | str replace nsm::exit:: '' | into int
 }
 
 # Stop with an error message and the exit code that the CLI reports.
@@ -19,6 +21,12 @@ export def fail [message: string, --code(-c): int = 1]: oneof<nothing, record> -
     error make {
         msg: $message
         code: $"nsm::exit::($code)"
+        labels: [
+            {
+                text: 'Failure message'
+                span: (metadata $message).span
+            }
+        ]
     }
 }
 
@@ -47,9 +55,10 @@ export def remove-path [path: path]: nothing -> nothing {
 }
 
 # Return a path with the home directory written as a tilde.
-@example 'a tilde replaces the home' { with-env {HOME: /h} { get-display-path /h/code } } --result '~/code'
-export def get-display-path [path: string]: nothing -> string {
-    let home = $env.HOME | str trim --right --char '/'
+@example 'a tilde replaces the home' { with-env {HOME: /h} { '/h/code' | get-display-path } } --result '~/code'
+export def get-display-path []: string -> string {
+    let path = $in
+    let home = $env.HOME | str trim --right --char /
 
     if $path == $home {
         return '~'
@@ -63,17 +72,17 @@ export def get-display-path [path: string]: nothing -> string {
 }
 
 # Return a path relative to its longest project root, or its display path.
-@example 'a path under a root loses the root' { get-project-path /p/neovim/nsm [/p] } --result neovim/nsm
-export def get-project-path [path: string, roots: list<string>]: nothing -> string {
+@example 'a path under a root loses the root' { get-project-path /p/neovim/nsm /p } --result neovim/nsm
+export def get-project-path [path: string, ...roots: string]: nothing -> string {
     let target = $path | path expand
     let matches = $roots
     | each {|root| $root | path expand }
-    | where {|root| ($target | str starts-with $"($root)/") }
+    | where ($target | str starts-with $"($it)/")
     | sort-by {|root| $root | str length }
     | reverse
 
     if ($matches | is-empty) {
-        return (get-display-path $path)
+        return ($path | get-display-path)
     }
 
     $target | str substring (($matches | first | str length) + 1)..

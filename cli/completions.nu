@@ -62,12 +62,14 @@ compdef _nsm nsm
 '
 
 # Return the command names and the short forms, separated by spaces.
-def get-command-words [commands: table<name: string, short: oneof<string, nothing>>]: nothing -> string {
+def get-command-words []: table<name: string, short: oneof<string, nothing>> -> string {
+    let commands = $in
     $commands | get name | append ($commands | get short | compact) | str join ' '
 }
 
 # Return the parameters of a command as the text of a Nushell `extern`.
-def get-extern-parameters [command: record<name: string, parameters: list<record<name: string, kind: string, shape: oneof<string, nothing>, short: oneof<string, nothing>, optional: bool>>>]: nothing -> string {
+def get-extern-parameters []: record<name: string, parameters: list<record<name: string, kind: string, shape: oneof<string, nothing>, short: oneof<string, nothing>, optional: bool>>> -> string {
+    let command = $in
     $command.parameters
     | each {|parameter|
         let completer = $COMPLETERS | get --optional $command.name | get --optional $parameter.name
@@ -87,7 +89,7 @@ def get-extern-parameters [command: record<name: string, parameters: list<record
 def get-nushell-script [commands: table<name: string, short: oneof<string, nothing>, parameters: list<record<name: string, kind: string, shape: oneof<string, nothing>, short: oneof<string, nothing>, optional: bool>>>]: nothing -> string {
     let externs = $commands
     | each {|command|
-        let parameters = get-extern-parameters $command
+        let parameters = $command | get-extern-parameters
 
         [$command.name $command.short]
         | compact
@@ -106,8 +108,8 @@ def get-nushell-script [commands: table<name: string, short: oneof<string, nothi
 # Return the script that completes nsm in the shell `bash`, `zsh`, or `nu`.
 export def get-completions [shell: string, commands: table<name: string, short: oneof<string, nothing>, parameters: list<record<name: string, kind: string, shape: oneof<string, nothing>, short: oneof<string, nothing>, optional: bool>>>]: nothing -> string {
     match $shell {
-        bash => ($BASH | str replace '@COMMANDS@' (get-command-words $commands))
-        zsh => ($ZSH | str replace '@COMMANDS@' (get-command-words $commands))
+        bash => ($BASH | str replace @COMMANDS@ ($commands | get-command-words))
+        zsh => ($ZSH | str replace @COMMANDS@ ($commands | get-command-words))
         nu => (get-nushell-script $commands)
         _ => (fail $'Unknown shell ($shell). Use bash, zsh, or nu.')
     }

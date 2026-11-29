@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
@@ -65,6 +66,21 @@ func runSetsid(args []string) int {
 
 // runTimeout runs a command, and ends it after the given time with the exit code 124.
 func runTimeout(args []string) int {
+	grace := killGrace
+	group := false
+	if len(args) > 0 {
+		if value, ok := strings.CutPrefix(args[0], "--kill-after="); ok {
+			var err error
+			grace, err = parseDuration(value)
+			if err != nil || grace <= 0 {
+				fmt.Fprintf(os.Stderr, "timeout: %q is not a valid kill-after duration\n", value)
+				return exitUsage
+			}
+			args = args[1:]
+			group = true
+		}
+	}
+
 	if len(args) < 2 {
 		fmt.Fprintln(os.Stderr, "timeout: a duration and a command are required")
 		return exitUsage
@@ -78,6 +94,13 @@ func runTimeout(args []string) int {
 
 	command := exec.Command(args[1], args[2:]...)
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
+	var signals chan os.Signal
+	if group {
+		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		signals = make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM)
+		defer signal.Stop(signals)
+	}
 
 	if err := command.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "timeout: %v\n", err)
@@ -87,22 +110,34 @@ func runTimeout(args []string) int {
 	done := make(chan error, 1)
 	go func() { done <- command.Wait() }()
 
+	code := exitTimeout
+	termination := syscall.SIGTERM
 	select {
 	case err := <-done:
 		return exitCode(err)
+	case value := <-signals:
+		termination = value.(syscall.Signal)
+		code = 128 + int(termination)
 	case <-time.After(limit):
 	}
 
-	_ = command.Process.Signal(syscall.SIGTERM)
+	send := func(value syscall.Signal) {
+		if group {
+			_ = syscall.Kill(-command.Process.Pid, value)
+		} else {
+			_ = command.Process.Signal(value)
+		}
+	}
+	send(termination)
 
 	select {
 	case <-done:
-	case <-time.After(killGrace):
-		_ = command.Process.Kill()
+	case <-time.After(grace):
+		send(syscall.SIGKILL)
 		<-done
 	}
 
-	return exitTimeout
+	return code
 }
 
 // parseDuration reads seconds, with an optional s, m, h, or d suffix.

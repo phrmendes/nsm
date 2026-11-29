@@ -1,5 +1,7 @@
+# nu-lint-ignore-file: contains_to_regex_op, error_make_for_non_fatal, max_positional_params, redundant_ignore, redundant_nu_subprocess, unhandled_external_error
+
 use ../../cli/lib.nu [fail remove-path]
-use ../../cli/server.nu [is-alive wait-until]
+use ../../cli/server.nu [find-server-pid is-alive wait-until]
 use ../../cli/store.nu [create-store]
 
 # Return the path of bash, or an `env` command that finds it.
@@ -23,9 +25,8 @@ export def in-root [body: closure]: nothing -> nothing {
     try {
         do $body $root
     } catch {|err|
-        try { remove-path $root }
-        print --stderr ($err.rendered? | default $err.msg)
-        error make {msg: $err.msg}
+        try { remove-path $root } catch {|cleanup| print --stderr $'Cannot clean up ($root): ($cleanup.msg)' }
+        error make $err
     }
 
     remove-path $root
@@ -34,37 +35,18 @@ export def in-root [body: closure]: nothing -> nothing {
 # Run a closure against an empty session store in a temporary directory.
 export def in-store [body: closure]: nothing -> nothing {
     in-root {|root|
-        with-env {XDG_STATE_HOME: $root, HOME: $root} {
+        with-env {
+            XDG_STATE_HOME: $root
+            XDG_CONFIG_HOME: $root
+            XDG_DATA_HOME: $root
+            HOME: $root
+            NSM_SESSION: ''
+            NSM_SCOPE: ''
+        } {
             create-store
             do $body $root
         }
     }
-}
-
-# Create an nvim shim that logs its arguments and starts a real server that quits after one minute.
-export def make-shim [path: path, --interpreter: string = '/usr/bin/env bash']: nothing -> nothing {
-    let nvim = which nvim | where type == external | get --optional 0.path
-    let quit = "call timer_start(60000, {-> execute('qall!')})"
-    let script = [
-        $"#!($interpreter)"
-        "printf '%s\\n' \"$*\" >> \"$SHIM_LOG\""
-        'previous=""'
-        'for argument in "$@"; do'
-        $"  if [ \"$previous\" = \"--listen\" ]; then '($nvim)' --clean --headless --listen \"$argument\" -c \"($quit)\" </dev/null >/dev/null 2>&1 & fi"
-        '  previous="$argument"'
-        'done'
-        'exit 0'
-    ] | str join (char nl)
-
-    write-text $path $script
-    chmod +x $path
-}
-
-# Create a setsid shim that drops the session flags and runs the child in this process.
-export def make-setsid-shim [path: path]: nothing -> nothing {
-    let bash = get-bash
-    write-text $path ([$"#!($bash)" 'shift' 'exec "$@"'] | str join (char nl))
-    chmod +x $path
 }
 
 # Create an empty file, or fail with the reason.
@@ -73,15 +55,6 @@ export def make-file [path: path]: nothing -> nothing {
         '' | save --force $path
     } catch {|err|
         fail $"Cannot create ($path): ($err.msg)"
-    }
-}
-
-# Read a text file, or fail with the reason.
-export def read-file [path: path]: nothing -> string {
-    try {
-        open --raw $path
-    } catch {|err|
-        fail $"Cannot read ($path): ($err.msg)"
     }
 }
 
@@ -103,29 +76,32 @@ export def query-store [db: path, sql: string, --params: record = {}]: nothing -
     }
 }
 
-# Return the message of the error that a closure raises, or nothing.
-export def error-message [body: closure]: nothing -> oneof<string, nothing> {
-    try {
-        do $body | ignore
-        null
-    } catch {|err|
-        $err.msg
-    }
-}
-
 # Start a real headless server on the socket and wait until it answers.
 export def spawn-server [socket: path, ...files: path]: nothing -> nothing {
-    job spawn { nvim --clean --headless --listen $socket ...$files } | ignore
+    job spawn { nvim --clean --headless --listen $socket ...$files | complete | ignore } | ignore
 
     if not (wait-until { is-alive $socket }) {
         fail $'Cannot start a test server on ($socket).'
     }
 }
 
-# Stop a server that a test started, and wait until its socket is gone.
+# Stop a test server, including one that does not answer remote commands.
 export def stop-server [socket: path]: nothing -> nothing {
-    nvim --clean --server $socket --remote-send '<C-\\><C-N>:qall!<CR>' | complete | ignore
-    wait-until { not ($socket | path exists) } | ignore
+    let pid = find-server-pid $socket
+    if $pid == null {
+        if (is-alive $socket) { fail $'Cannot find the test server on ($socket).' }
+        return
+    }
+
+    timeout --kill-after=1 2 nvim --headless --clean --server $socket --remote-send <C-\><C-N>:qall!<CR> | complete | ignore
+    if (wait-until --attempts 100 { not (is-test-process $pid $socket) }) { return }
+
+    for signal in [CONT TERM KILL] {
+        if not (is-test-process $pid $socket) { return }
+        ^kill -s $signal $pid | complete | ignore
+        if $signal != CONT and (wait-until --attempts 100 { not (is-test-process $pid $socket) }) { return }
+    }
+    if (is-test-process $pid $socket) { fail $'Cannot stop the test server on ($socket).' }
 }
 
 # Run a closure, then a cleanup closure also when the first one fails.
@@ -133,25 +109,55 @@ export def finally [cleanup: closure, body: closure]: nothing -> nothing {
     try {
         do $body
     } catch {|err|
-        do $cleanup
-        error make {msg: $err.msg}
+        try { do $cleanup } catch {|cleanup_err| print --stderr $'Cleanup failed: ($cleanup_err.msg)' }
+        error make $err
     }
 
     do $cleanup
 }
 
-# Create a bin directory with nvim and setsid shims, and return its path.
-export def make-shims [root: path]: nothing -> string {
-    let bin = $root | path join bin
-    make-dir $bin
-    make-shim ($bin | path join nvim) --interpreter (get-bash)
-    make-setsid-shim ($bin | path join setsid)
-    $bin
-}
-
 # Return a PATH that puts a directory before the current PATH.
 def with-bin [bin: path]: nothing -> string {
     [$bin] | append $env.PATH | str join (char esep)
+}
+
+# Check whether a process still belongs to this temporary test directory.
+def is-test-process [pid: int, root: path]: nothing -> bool {
+    let process = ^ps -ww -o args= -p $pid | complete
+    $process.exit_code == 0 and ($process.stdout | str contains $root)
+}
+
+# Stop servers and loaders that belong to a temporary test directory.
+export def stop-test-processes [root: path]: nothing -> nothing {
+    mut failures = []
+    for socket in (glob ($root | path join '**/*.sock')) {
+        let failure = try {
+            stop-server $socket
+            null
+        } catch {|err|
+            $err.msg
+        }
+        if $failure != null { $failures ++= [$failure] }
+    }
+    for pid_file in (glob ($root | path join '**/*.pid')) {
+        let pid = try {
+            open --raw $pid_file | into int
+        } catch {
+            null
+        }
+        if $pid == null or not (is-test-process $pid $root) { continue }
+        ^kill -s CONT $pid | complete | ignore
+        ^kill -s TERM $pid | complete | ignore
+        if not (wait-until { not (is-test-process $pid $root) }) {
+            if (is-test-process $pid $root) {
+                ^kill -s KILL $pid | complete | ignore
+            }
+            if not (wait-until { not (is-test-process $pid $root) }) {
+                $failures ++= [$'Cannot stop the test process ($pid).']
+            }
+        }
+    }
+    if ($failures | is-not-empty) { fail ($failures | str join (char nl)) }
 }
 
 # Run a closure with the shims on PATH and a log file of their calls.
@@ -161,19 +167,47 @@ export def with-shim-env [
     body: closure
     --log: string = 'calls.log'
 ]: nothing -> nothing {
-    let stop_servers = {||
-        glob ($root | path join '**/*.sock') | where {|socket| is-alive $socket } | each {|socket| stop-server $socket } | ignore
-    }
-
-    finally $stop_servers {
+    finally {|| stop-test-processes $root } {
         with-env {
             XDG_STATE_HOME: $root
+            XDG_CONFIG_HOME: $root
+            XDG_DATA_HOME: $root
             HOME: $root
+            NSM_SESSION: ''
+            NSM_SCOPE: ''
             PATH: (with-bin $bin)
             SHIM_LOG: ($root | path join $log)
         } {
             do $body
         } | ignore
+    }
+}
+
+# Check whether a test process is stopped by a signal.
+export def is-stopped [pid: int]: nothing -> bool {
+    let state = ^ps -o stat= -p $pid | complete
+    $state.exit_code == 0 and ($state.stdout | str trim | str starts-with T)
+}
+
+# Run a command while recording any Neovim remote query.
+export def probe-stalled-command [root: path, ...command: string]: nothing -> record {
+    let bin = $root | path join probe-bin
+    let marker = $root | path join remote-query
+    let nvim = which nvim | where type == external | get --optional 0.path
+    if $nvim == null { fail 'Neovim is required for the stalled-server probe.' }
+    make-dir $bin
+    write-text ($bin | path join nvim) ([
+        $'#!(get-bash)'
+        'for arg in "$@"; do case "$arg" in --remote*) printf "%s\n" "$arg" >> "$REMOTE_QUERY_LOG" ;; esac; done'
+        'exec "$REAL_NVIM" "$@"'
+    ] | str join (char nl))
+    chmod +x ($bin | path join nvim)
+    let result = with-env {PATH: (with-bin $bin), REAL_NVIM: $nvim, REMOTE_QUERY_LOG: $marker} {
+        timeout --kill-after=2 20 ...$command | complete
+    }
+    {
+        result: $result
+        queried: ($marker | path exists)
     }
 }
 
@@ -191,9 +225,10 @@ export def run-tests [file: path]: nothing -> nothing {
             ('let file_path = ' + ($file | to nuon))
             ('source ' + ($file | to nuon))
             'let cmds = (scope commands | where {|command| ($command.type == "custom") and ($command.name | str starts-with "test ") and not ($command.description | str starts-with "ignore") } | get name)'
+            'if ($cmds | is-empty) { error make {msg: $"No tests in ($file_path)."} }'
             'for test in $cmds {'
             '  print $"\u{1F539} ($test)"'
-            '  nu --no-config-file --commands $"source ($file_path); ($test)"'
+            '  nu --no-config-file --commands $"source ($file_path | to nuon); ($test)"'
             '}'
         ]
         | str join (char nl)

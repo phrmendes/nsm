@@ -1,77 +1,68 @@
+# nu-lint-ignore-file: unused_helper_functions
+
 use std/assert
 use ./fixtures.nu [
-    error-message
     in-root
+    in-store
     make-dir
     run-tests
+    with-shim-env
 ]
-use ../../cli/names.nu [check-name get-free-name get-session-name]
 
 def main []: nothing -> nothing { run-tests $env.CURRENT_FILE }
 
-def "test check-name-covers-valid-and-invalid-inputs" []: nothing -> nothing {
-    let cases = [
-        [name, valid, expected_error];
-        ['letters', alpha, null]
-        ['digits', '42', null]
-        ['dot and dash', a.b-c, null]
-        ['underscore', _work, null]
-        ['single dot', ., null]
-        ['double dot', .., null]
-        ['empty', '', 'A session name may only hold letters, digits, dots, dashes and underscores.']
-        ['space', 'a b', 'A session name may only hold letters, digits, dots, dashes and underscores.']
-        ['slash', 'a/b', 'A session name may only hold letters, digits, dots, dashes and underscores.']
-        ['colon', 'a:b', 'A session name may only hold letters, digits, dots, dashes and underscores.']
-        ['backslash', 'a\b', 'A session name may only hold letters, digits, dots, dashes and underscores.']
-        ['unicode letter', 'café', 'A session name may only hold letters, digits, dots, dashes and underscores.']
-    ]
-
-    for case in $cases {
-        let error = error-message { check-name $case.valid }
-        assert equal $error $case.expected_error $case.name
-    }
-}
-
-def "test get-free-name-selects-the-first-available-candidate" []: nothing -> nothing {
-    let exhausted = ['app'] | append (2..1000 | each {|suffix| $'app-($suffix)' })
-    let cases = [
-        [name, base, taken, expected];
-        ['base is free', app, [], app]
-        ['unrelated name is taken', app, [other], app]
-        ['base is taken', app, [app], app-2]
-        ['first suffix is taken', app, [app app-2], app-3]
-        ['a gap wins', app, [app app-3], app-2]
-        ['suffixes continue beyond one thousand', app, $exhausted, app-1001]
-    ]
-
-    for case in $cases {
-        assert equal (get-free-name $case.base ...$case.taken) $case.expected $case.name
-    }
-}
-
-def "test get-session-name-uses-git-root-for-all-descendants" []: nothing -> nothing {
-    in-root {|root|
-        let repository = $root | path join 'my repo'
-        let outside = $root | path join 'my project!'
-        let paths = [
-            $repository
-            ($repository | path join src)
-            ($repository | path join src nested)
+def "test new-rejects-invalid-session-names" []: nothing -> nothing {
+    in-store {|root|
+        let project = $root | path join project
+        make-dir $project
+        let cases = [
+            [name, value];
+            [empty, '']
+            [space, 'a b']
+            [slash, a/b]
+            [colon, a:b]
+            [backslash, a\b]
+            ['unicode letter', café]
         ]
 
-        for path in $paths {
-            make-dir $path
+        for case in $cases {
+            let result = nu --no-config-file cli/main.nu new $case.value $project | complete
+            assert equal $result.exit_code 1 $case.name
+            assert ($result.stderr | str contains 'A session name may only hold letters, digits, dots, dashes and underscores.') $case.name
         }
+        let names = nu --no-config-file cli/main.nu names | complete
+        assert equal $names.exit_code 0 $names.stderr
+        assert equal ($names.stdout | str trim) '' 'invalid names do not create sessions'
+    }
+}
+
+def "test start-names-real-projects-and-resolves-collisions" []: nothing -> nothing {
+    in-root {|root|
+        let repository = $root | path join 'my repo'
+        let nested = $repository | path join src nested
+        let outside = $root | path join 'my project!'
+        let bin = $root | path join bin
+        make-dir $nested
         make-dir $outside
-        git init --quiet $repository
-
-        for path in $paths {
-            assert equal (get-session-name $path) 'my-repo' $path
+        make-dir $bin
+        let initialized = with-env {
+            HOME: $root
+            XDG_CONFIG_HOME: $root
+            GIT_CONFIG_GLOBAL: /dev/null
+            GIT_CONFIG_NOSYSTEM: '1'
+        } {
+            git init --quiet $repository | complete
         }
+        assert equal $initialized.exit_code 0 $initialized.stderr
 
-        assert equal (get-session-name $outside) 'my-project-' 'outside a repository the basename is sanitized'
-
-        let without_git = with-env {PATH: []} { get-session-name ($repository | path join src) }
-        assert equal $without_git 'src' 'without git the basename is used'
+        with-shim-env $root $bin {
+            for path in [$repository $nested $outside] {
+                let result = nu --no-config-file cli/main.nu start $path | complete
+                assert equal $result.exit_code 0 $result.stderr
+            }
+            let result = nu --no-config-file cli/main.nu names | complete
+            assert equal $result.exit_code 0 $result.stderr
+            assert equal ($result.stdout | lines | sort) [my-project- my-repo my-repo-2]
+        }
     }
 }

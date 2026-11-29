@@ -12,7 +12,7 @@ export def resolve-target [target: string]: nothing -> record<name: string, path
 
     let directory = $target | path expand
 
-    if ($directory | path type) != 'dir' {
+    if ($directory | path type) != dir {
         fail $'No session is named ($target), and ($directory) is not a directory.'
     }
 
