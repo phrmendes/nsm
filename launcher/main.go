@@ -97,9 +97,13 @@ func linkTools(dir, exe string) error {
 			continue
 		}
 
-		next := link + ".new"
-		_ = os.Remove(next)
+		temporary, err := os.MkdirTemp(filepath.Join(dir, "bin"), ".nsm-link-")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = os.RemoveAll(temporary) }()
 
+		next := filepath.Join(temporary, name)
 		if err := os.Symlink(exe, next); err != nil {
 			return err
 		}

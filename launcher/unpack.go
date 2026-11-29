@@ -43,7 +43,7 @@ func unpack(bundle io.Reader, root, id string) error {
 		return err
 	}
 
-	return removeOthers(root, id)
+	return removeStale(root)
 }
 
 // extract writes the files of a tar.gz below a folder, and refuses a path that leaves it.
@@ -154,23 +154,21 @@ func writeLink(folder, path, target string) error {
 	return os.Symlink(target, path)
 }
 
-// removeOthers deletes the folders of other bundles, and the unpack folders that nobody finishes.
-func removeOthers(root, keep string) error {
+// removeStale deletes unpack folders that nobody finishes.
+func removeStale(root string) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return err
 	}
 
 	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() == keep {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), ".tmp-") {
 			continue
 		}
 
-		if strings.HasPrefix(entry.Name(), ".tmp-") {
-			info, err := entry.Info()
-			if err != nil || time.Since(info.ModTime()) < staleAfter {
-				continue
-			}
+		info, err := entry.Info()
+		if err != nil || time.Since(info.ModTime()) < staleAfter {
+			continue
 		}
 
 		_ = os.RemoveAll(filepath.Join(root, entry.Name()))
