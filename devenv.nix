@@ -1,5 +1,10 @@
 { pkgs, ... }:
 {
+  env = {
+    NU_LIB_DIRS = toString ./cli;
+    MINI_NVIM = "${pkgs.vimPlugins.mini-nvim}";
+  };
+
   languages.go.enable = true;
 
   languages.lua = {
@@ -9,28 +14,17 @@
   };
 
   packages = with pkgs; [
-    commitizen
-    git
     neovim
-    nu-lint
-    nufmt
     nushell
-    perl
-    shellcheck
-    stylua
     util-linux
   ];
-
-  env = {
-    NU_LIB_DIRS = toString ./cli;
-    MINI_NVIM = "${pkgs.vimPlugins.mini-nvim}";
-  };
 
   enterTest = "nu scripts/test.nu";
 
   git-hooks.hooks = {
     nufmt.enable = true;
     stylua.enable = true;
+    selene.enable = true;
     gofmt.enable = true;
     commitizen = {
       enable = true;
@@ -39,10 +33,7 @@
       language = "system";
       stages = [ "commit-msg" ];
     };
-    nu-lint = {
-      enable = true;
-      settings.configPath = ./nu-lint.toml;
-    };
+    nu-lint.enable = true;
     shellcheck = {
       enable = true;
       excludes = [ "^\\.envrc$" ];
@@ -50,7 +41,7 @@
     docs = {
       enable = true;
       name = "docs";
-      entry = "${pkgs.coreutils}/bin/env MINI_NVIM=${pkgs.vimPlugins.mini-nvim} ${pkgs.neovim}/bin/nvim --headless --noplugin -u ./scripts/init.lua -c 'lua MiniDoc.generate(nil, \"doc/nsm.txt\")' -c 'qa!'";
+      entry = "${pkgs.neovim}/bin/nvim --headless --noplugin -u ./scripts/init.lua -c 'lua MiniDoc.generate({ \"lua/nsm/init.lua\" }, \"doc/nsm.txt\")' -c 'qa!'";
       files = "^lua/";
       pass_filenames = false;
       language = "system";
