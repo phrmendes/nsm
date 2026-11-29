@@ -16,15 +16,18 @@ local T = test.new_set()
 local function with_terminal_cli(body)
   local source = test.new_child_neovim()
   local root = vim.fn.tempname()
-  local project = vim.fs.joinpath(root, "project")
-  local bin = vim.fs.joinpath(root, "bin")
   local cli = vim.fs.joinpath(vim.uv.cwd(), "cli", "main.nu")
   local nu = vim.fn.exepath("nu")
   local bash = vim.fn.exepath("bash")
-  local ctx = { source = source, root = root, project = project, bin = bin, channels = {}, jobs = {} }
+  local ctx = { source = source, root = root, project = "", bin = "", channels = {}, jobs = {} }
 
+  assert(vim.uv.fs_mkdir(root, 448))
   local ok, err = xpcall(function()
     assert(nu ~= "" and bash ~= "", "Nushell and bash are required")
+    root = assert(vim.uv.fs_realpath(root))
+    local project = vim.fs.joinpath(root, "project")
+    local bin = vim.fs.joinpath(root, "bin")
+    ctx.root, ctx.project, ctx.bin = root, project, bin
     vim.fn.mkdir(project, "p")
     vim.fn.mkdir(bin, "p")
     local wrapper = vim.fs.joinpath(bin, "nsm")
