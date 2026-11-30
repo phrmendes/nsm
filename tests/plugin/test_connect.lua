@@ -9,7 +9,7 @@ local T = test.new_set()
 ---@field bin string Directory of test commands.
 ---@field channels integer[] Open RPC channels.
 ---@field jobs integer[] Started jobs.
----@field tui integer Terminal UI job.
+---@field tui integer|nil Terminal UI job.
 
 --- Run a test with an isolated CLI and terminal UI, then clean up.
 ---@param body fun(ctx: nsm.test.TerminalContext) Test to run.
@@ -19,7 +19,7 @@ local function with_terminal_cli(body)
   local cli = vim.fs.joinpath(vim.uv.cwd(), "cli", "main.nu")
   local nu = vim.fn.exepath("nu")
   local bash = vim.fn.exepath("bash")
-  local ctx = { source = source, root = root, project = "", bin = "", channels = {}, jobs = {} }
+  local ctx = { source = source, root = root, project = "", bin = "", channels = {}, jobs = {} } ---@type nsm.test.TerminalContext
 
   assert(vim.uv.fs_mkdir(root, 448))
   local ok, err = xpcall(function()
@@ -64,13 +64,9 @@ local function with_terminal_cli(body)
 
   if vim.uv.fs_stat(root) then vim.fn.writefile({}, vim.fs.joinpath(root, "loader-release")) end
   if ctx.tui and ctx.tui > 0 then vim.fn.jobstop(ctx.tui) end
-  for _, job in ipairs(ctx.jobs) do
-    pcall(vim.fn.jobstop, job)
-  end
-  for _, channel in ipairs(ctx.channels) do
-    pcall(vim.fn.chanclose, channel)
-  end
-  local cleanup_error
+  vim.iter(ctx.jobs):each(function(job) pcall(vim.fn.jobstop, job) end)
+  vim.iter(ctx.channels):each(function(channel) pcall(vim.fn.chanclose, channel) end)
+  local cleanup_error = nil ---@type string|nil
   if nu ~= "" and vim.uv.fs_stat(root) then
     local cleanup = "use tests/cli/fixtures.nu [stop-test-processes]; stop-test-processes " .. vim.json.encode(root)
     local ran, result = pcall(
@@ -134,7 +130,7 @@ end
 ---@param ctx nsm.test.TerminalContext Terminal test context.
 ---@param socket string Server socket.
 local function wait_for_switch(ctx, socket)
-  local target
+  local target = nil ---@type integer|nil
   assert(
     vim.wait(10000, function()
       if not target and vim.uv.fs_stat(socket) then
@@ -154,7 +150,7 @@ end
 T["connect switches a real terminal UI to the target server"] = function()
   local source = test.new_child_neovim()
   local target = test.new_child_neovim()
-  local tui
+  local tui = nil ---@type integer|nil
 
   local ok, err = xpcall(function()
     source.start({ "-u", "scripts/init.lua" })
@@ -286,7 +282,7 @@ end
 ---@return fun() close Close the terminal UI.
 local function open_cli_session(ctx, name, project)
   local cli = vim.fs.joinpath(vim.uv.cwd(), "cli", "main.nu")
-  local exit_code
+  local exit_code = nil ---@type integer|nil
   local job = vim.fn.jobstart({ vim.fn.exepath("nu"), "--no-config-file", cli, "new", name, project }, {
     pty = true,
     width = 80,
@@ -298,7 +294,7 @@ local function open_cli_session(ctx, name, project)
   assert(job > 0, "could not start the CLI")
   table.insert(ctx.jobs, job)
   local socket = vim.fs.joinpath(ctx.root, "nsm", name .. ".sock")
-  local target
+  local target = nil ---@type integer|nil
   assert(
     vim.wait(10000, function()
       if not target and vim.uv.fs_stat(socket) then
@@ -318,7 +314,7 @@ local function open_cli_session(ctx, name, project)
     assert(vim.wait(10000, function() return exit_code ~= nil end, 20), "the CLI did not exit")
     test.expect.equality(exit_code, 0)
   end
-  return target, socket, close
+  return assert(target), socket, close
 end
 
 --- A session from the CLI list output.

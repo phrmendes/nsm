@@ -11,7 +11,6 @@ local prelude = [=[
     return vim.tbl_map(function(entry) return entry.text end, H.notifications)
   end
 
-  -- Wait for scheduled callbacks so that missing actions are observable.
   H.flush = function()
     local done = false
     vim.schedule(function() done = true end)
@@ -48,7 +47,7 @@ local function setup_real_cli(root, nu, bash, cli)
 end
 
 --- Run a test with the real CLI, then clean up.
----@generic T
+---@generic T: table
 ---@param body fun(root: string): T Test to run.
 ---@return T result Test result.
 local function with_real_cli(body)
@@ -57,54 +56,112 @@ local function with_real_cli(body)
   local bash = vim.fn.exepath("bash")
   local cli = vim.fs.joinpath(vim.uv.cwd(), "cli", "main.nu")
 
-  local ok, result = pcall(function()
-    setup_real_cli(root, nu, bash, cli)
-    return body(root)
-  end)
-
-  local cleanup_error
-
-  if nu ~= "" and vim.uv.fs_stat(root) then
-    local cleanup = "use tests/cli/fixtures.nu [stop-test-processes]; stop-test-processes " .. vim.json.encode(root)
-    local ran, finished = pcall(
-      function()
-        return vim
-          .system({ nu, "--no-config-file", "--commands", cleanup }, {
-            env = { HOME = root, XDG_STATE_HOME = root, XDG_CONFIG_HOME = root },
-            text = true,
-          })
-          :wait(30000)
+  local function cleanup()
+    local failure = nil ---@type string|nil
+    if nu ~= "" and vim.uv.fs_stat(root) then
+      local command = "use tests/cli/fixtures.nu [stop-test-processes]; stop-test-processes " .. vim.json.encode(root)
+      local ran, finished = pcall(
+        function()
+          return vim
+            .system({ nu, "--no-config-file", "--commands", command }, {
+              env = { HOME = root, XDG_STATE_HOME = root, XDG_CONFIG_HOME = root },
+              text = true,
+            })
+            :wait(30000)
+        end
+      )
+      if not ran then
+        failure = tostring(finished)
+      elseif finished.code ~= 0 then
+        failure = finished.stderr
       end
-    )
-    if not ran then
-      cleanup_error = tostring(finished)
-    elseif finished.code ~= 0 then
-      cleanup_error = finished.stderr
     end
+    if not failure then vim.fn.delete(root, "rf") end
+    return failure
   end
 
-  if not cleanup_error then vim.fn.delete(root, "rf") end
+  local setup_ok, setup_err = pcall(setup_real_cli, root, nu, bash, cli)
+  if not setup_ok then
+    local cleanup_error = cleanup()
+    if cleanup_error then error(tostring(setup_err) .. "\nCleanup failed: " .. cleanup_error) end
+    error(setup_err)
+  end
+
+  local ok, result = pcall(body, root)
+  local cleanup_error = cleanup()
   if not ok and cleanup_error then error(tostring(result) .. "\nCleanup failed: " .. cleanup_error) end
   assert(ok, result)
   assert(not cleanup_error, cleanup_error)
   return result
 end
 
+local test_root = nil ---@type string|nil
+
+---@type nsm.test.Set
 local T = test.new_set({
   hooks = {
     pre_case = function()
-      child.restart({ "-u", "scripts/init.lua" }, { connection_timeout = 2000 })
-      child.lua(prelude)
+      test_root = vim.fn.tempname()
+      assert(vim.uv.fs_mkdir(test_root, 448))
+      local ok, err = pcall(function()
+        child.restart({ "-u", "scripts/init.lua" }, { connection_timeout = 2000 })
+        child.lua(
+          [[
+          local root = ...
+          vim.env.HOME = root
+          vim.env.XDG_DATA_HOME = vim.fs.joinpath(root, "data")
+          vim.env.XDG_CONFIG_HOME = vim.fs.joinpath(root, "config")
+          vim.env.XDG_STATE_HOME = vim.fs.joinpath(root, "state")
+          vim.env.XDG_CACHE_HOME = vim.fs.joinpath(root, "cache")
+          vim.env.XDG_DATA_DIRS = vim.fs.joinpath(root, "system-data")
+          vim.env.XDG_CONFIG_DIRS = vim.fs.joinpath(root, "system-config")
+        ]],
+          { test_root }
+        )
+        child.lua(prelude)
+      end)
+      if not ok then
+        local stopped, stop_err = pcall(child.stop)
+        local root = test_root
+        test_root = nil
+        local removed = vim.fn.delete(root, "rf")
+        if not stopped then vim.lsp.log.warn("[nsm test] child stop failed: " .. tostring(stop_err)) end
+        if removed ~= 0 then vim.lsp.log.warn("[nsm test] could not remove " .. root) end
+        error(err, 0)
+      end
+    end,
+    post_case = function()
+      local stopped, err = pcall(child.stop)
+      local root = test_root
+      test_root = nil
+      local removed = root and vim.fn.delete(root, "rf") or 0
+      if not stopped and removed ~= 0 then error(tostring(err) .. "\nCleanup failed: " .. tostring(root), 0) end
+      if not stopped then error(err, 0) end
+      if removed ~= 0 then error("Could not remove " .. tostring(root), 0) end
     end,
     post_once = child.stop,
   },
 })
 
-T["switch"] = test.new_set()
+T["child Neovim uses isolated HOME and XDG state"] = function()
+  ---@type {home: string, data: string, config: string, state: string, cache: string}
+  local environment = child.lua([[return { home = vim.env.HOME, data = vim.env.XDG_DATA_HOME, config = vim.env.XDG_CONFIG_HOME, state = vim.env.XDG_STATE_HOME, cache = vim.env.XDG_CACHE_HOME }]])
+  local parent_home = vim.env.HOME ---@type string|nil
+
+  assert(environment.home ~= parent_home)
+  eq(environment.data, vim.fs.joinpath(environment.home, "data"))
+  eq(environment.config, vim.fs.joinpath(environment.home, "config"))
+  eq(environment.state, vim.fs.joinpath(environment.home, "state"))
+  eq(environment.cache, vim.fs.joinpath(environment.home, "cache"))
+end
+
+local switch_cases = test.new_set() ---@type table<string, fun()>
+T["switch"] = switch_cases
 
 T["connect"] = test.new_set()
 
 T["connect"]["returns and reports a connection error once"] = function()
+  ---@type {err: string|userdata, notifications: string[]}
   local result = child.lua([[
     local err = require("nsm").connect(vim.fn.tempname())
     return { err = err or vim.NIL, notifications = H.texts() }
@@ -118,6 +175,7 @@ end
 T["current"] = test.new_set()
 
 T["current"]["returns the session name, or nil outside a session"] = function()
+  ---@type {set: string, empty: boolean, unset: boolean}
   local result = child.lua([[
     local nsm = require("nsm")
     local cases = {}
@@ -138,6 +196,7 @@ end
 T["commands"] = test.new_set()
 
 T["commands"]["unknown command reports an error without starting a session"] = function()
+  ---@type {text: string, level: integer}[]
   local result = child.lua([[
     vim.cmd("runtime plugin/nsm.lua")
     vim.cmd({ cmd = "Nsm", args = { "unknown" } })
@@ -150,6 +209,7 @@ end
 T["integration"] = test.new_set()
 
 T["integration"]["reports an empty real picker"] = function()
+  ---@type string[]
   local result = with_real_cli(
     function()
       return child.lua([[
@@ -163,6 +223,7 @@ T["integration"]["reports an empty real picker"] = function()
 end
 
 T["integration"]["reports a blocked project environment"] = function()
+  ---@type string[]
   local notifications = with_real_cli(
     function(root)
       return child.lua(
@@ -195,6 +256,7 @@ T["integration"]["reports a blocked project environment"] = function()
 end
 
 T["integration"]["refuses and force-stops a real dirty session"] = function()
+  ---@type {prompts: string[], notifications: string[]}
   local result = with_real_cli(
     function(root)
       return child.lua(
@@ -245,6 +307,7 @@ end
 T["health"] = test.new_set()
 
 T["health"]["shows missing tools and UI guidance in checkhealth"] = function()
+  ---@type string
   local report = child.lua([[
     vim.env.PATH = ""
     vim.cmd("checkhealth nsm")
@@ -261,6 +324,7 @@ end
 T["setup"] = test.new_set()
 
 T["setup"]["returns mapping errors without throwing"] = function()
+  ---@type {ok: boolean, err: string|userdata}
   local result = child.lua([[
     local ok, err = pcall(require("nsm").setup, { keymap = "" })
     return { ok = ok, err = err or vim.NIL }
@@ -282,6 +346,7 @@ T["setup"]["a new key replaces the previous key"] = function()
 end
 
 T["setup"]["preserves a replacement mapping"] = function()
+  ---@type string
   local result = child.lua([[
     local nsm = require("nsm")
     nsm.setup({ keymap = "<leader>w" })
@@ -294,6 +359,7 @@ T["setup"]["preserves a replacement mapping"] = function()
 end
 
 T["setup"]["handles a mapping removed by the user"] = function()
+  ---@type {ok: boolean, rhs: string}
   local result = child.lua([[
     local nsm = require("nsm")
     nsm.setup({ keymap = "<leader>w" })
@@ -306,6 +372,7 @@ T["setup"]["handles a mapping removed by the user"] = function()
 end
 
 T["setup"]["removes its original mapping after the leader changes"] = function()
+  ---@type {ok: boolean, old: string, new: string}
   local result = child.lua([[
     local nsm = require("nsm")
     vim.g.mapleader = " "
@@ -320,6 +387,7 @@ T["setup"]["removes its original mapping after the leader changes"] = function()
 end
 
 T["setup"]["removes its global mapping under a buffer-local mapping"] = function()
+  ---@type {local_rhs: string, global_rhs: string}
   local result = child.lua([[
     local nsm = require("nsm")
     nsm.setup({ keymap = "<leader>w" })
@@ -334,18 +402,21 @@ T["setup"]["removes its global mapping under a buffer-local mapping"] = function
 end
 
 T["spawn failures"] = test.new_set()
-for _, case in ipairs({
-  { name = "invalid JSON", output = "{" },
-  { name = "object instead of array", output = "{}" },
-  { name = "null row", output = "[null]" },
-  { name = "number row", output = "[1]" },
-  { name = "missing label", output = '[{"path":"/tmp"}]' },
-  { name = "missing target", output = '[{"label":"missing"}]' },
-  { name = "invalid name", output = '[{"label":"bad","name":42,"path":"/tmp"}]' },
-}) do
-  T["switch"]["rejects " .. case.name] = function()
-    local result = child.lua(
-      [[
+vim
+  .iter({
+    { name = "invalid JSON", output = "{" },
+    { name = "object instead of array", output = "{}" },
+    { name = "null row", output = "[null]" },
+    { name = "number row", output = "[1]" },
+    { name = "missing label", output = '[{"path":"/tmp"}]' },
+    { name = "missing target", output = '[{"label":"missing"}]' },
+    { name = "invalid name", output = '[{"label":"bad","name":42,"path":"/tmp"}]' },
+  })
+  :each(function(case)
+    switch_cases["rejects " .. case.name] = function()
+      ---@type {notifications: string[], selected: boolean}
+      local result = child.lua(
+        [[
         local output = ...
         local selected = false
         vim.system = function(_, _, on_exit)
@@ -357,14 +428,33 @@ for _, case in ipairs({
         H.flush()
         return { notifications = H.texts(), selected = selected }
       ]],
-      { case.output }
-    )
+        { case.output }
+      )
 
-    eq(result, { notifications = { "nsm returned invalid picker data" }, selected = false })
-  end
+      eq(result, { notifications = { "nsm returned invalid picker data" }, selected = false })
+    end
+  end)
+
+T["spawn failures"]["streams split stderr lines and a final fragment once"] = function()
+  ---@type {lines: string[], completion: string}
+  local result = child.lua([[
+    local lines, completion = {}, nil
+    vim.system = function(_, opts, on_exit)
+      opts.stderr(nil, "first")
+      opts.stderr(nil, " line\nsecond\nlast")
+      on_exit({ code = 0, signal = 0, stdout = " done ", stderr = "" })
+      return {}
+    end
+    require("nsm.utils").run({ "nsm" }, function(output) completion = output end, nil, function(line) table.insert(lines, line) end)
+    assert(vim.wait(3000, function() return completion ~= nil end))
+    return { lines = lines, completion = completion }
+  ]])
+
+  eq(result, { lines = { "first line", "second", "last" }, completion = "done" })
 end
 
 T["spawn failures"]["report a missing nsm command once"] = function()
+  ---@type string[]
   local result = child.lua([[
     vim.env.PATH = ""
     vim.ui.input = function(_, on_confirm) on_confirm("/tmp") end
@@ -378,6 +468,7 @@ T["spawn failures"]["report a missing nsm command once"] = function()
 end
 
 T["current"]["renders the statusline with and without a session"] = function()
+  ---@type {present: string, absent: string}
   local result = child.lua([[
     local format = [=[%{v:lua.require'nsm'.current() is v:null ? '' : v:lua.require'nsm'.current()}]=]
     vim.env.NSM_SESSION = "work"

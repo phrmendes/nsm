@@ -195,6 +195,12 @@ Requirements ~
 - `zoxide` on `PATH` for recent directories
 - `direnv` or `devenv` on `PATH` for projects with a `.envrc` or a `devenv.nix`
 
+Development ~
+*nsm-development*
+
+`devenv test` runs the checks and tests. LuaLS checks ordinary Lua files,
+including tests. It does not check Lua inside child-process strings.
+
 Troubleshooting ~
 *nsm-health*
 

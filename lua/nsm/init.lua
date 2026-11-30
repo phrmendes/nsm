@@ -186,6 +186,12 @@
 --- - `zoxide` on `PATH` for recent directories
 --- - `direnv` or `devenv` on `PATH` for projects with a `.envrc` or a `devenv.nix`
 ---
+--- Development ~
+--- *nsm-development*
+---
+--- `devenv test` runs the checks and tests. LuaLS checks ordinary Lua files,
+--- including tests. It does not check Lua inside child-process strings.
+---
 --- Troubleshooting ~
 --- *nsm-health*
 ---
@@ -207,8 +213,8 @@
 ---@field scope string|nil Only list rows under this directory.
 
 local nsm = {}
-local mapped
-local scope
+local mapped = nil ---@type string|nil
+local scope = nil ---@type string|nil
 
 -- Each subcommand is also a function of the plugin.
 local subcommands = { "kill", "last", "new" } ---@type string[]
@@ -387,8 +393,8 @@ function nsm.last() run_and_connect({ "nsm", "last", "--print" }) end
 ---
 ---@return string|nil name Current session name, or nil outside a session.
 function nsm.current()
-  local name = vim.env.NSM_SESSION
-  return name ~= "" and name or nil
+  local name = vim.env.NSM_SESSION ---@type string|nil
+  return name and name ~= "" and name or nil
 end
 
 --- Run a `:Nsm` subcommand by name, or switch when the name is empty.
@@ -430,7 +436,7 @@ function nsm.setup(opts)
   local keymap = opts.keymap
   if keymap == nil then return end
 
-  local ok, err
+  local ok, err = false, nil ---@type boolean, string|nil
   if mapped then
     local mappings
     ok, mappings = pcall(vim.api.nvim_get_keymap, "n")

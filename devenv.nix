@@ -3,6 +3,10 @@
   env = {
     NU_LIB_DIRS = toString ./cli;
     MINI_NVIM = "${pkgs.vimPlugins.mini-nvim}";
+    NVIM_RUNTIME = "${pkgs.neovim-unwrapped}/share/nvim/runtime";
+    LLS_CHECK_LEVEL = "Hint";
+    LLS_LOG_PATH = "~/.cache/nsm/luals/log";
+    LLS_META_PATH = "~/.cache/nsm/luals/meta";
   };
 
   languages.go.enable = true;
@@ -25,6 +29,14 @@
     nufmt.enable = true;
     stylua.enable = true;
     selene.enable = true;
+    luals = {
+      enable = true;
+      name = "luals";
+      entry = "${pkgs.lua-language-server}/bin/lua-language-server --check=.";
+      language = "system";
+      always_run = true;
+      pass_filenames = false;
+    };
     gofmt.enable = true;
     commitizen = {
       enable = true;

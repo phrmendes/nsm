@@ -9,9 +9,11 @@
 }:
 
 let
-  version = (builtins.fromTOML (builtins.readFile (root + "/.cz.toml"))).tool.commitizen.version;
+  version = (fromTOML (builtins.readFile (root + "/.cz.toml"))).tool.commitizen.version;
 
-  release = system: "https://github.com/nushell/nushell/releases/download/${versions.nu}/nu-${versions.nu}-${system}.tar.gz";
+  release =
+    system:
+    "https://github.com/nushell/nushell/releases/download/${versions.nu}/nu-${versions.nu}-${system}.tar.gz";
 
   targets = {
     linux-x86_64 = {
@@ -69,7 +71,7 @@ let
     name: target:
     let
       bundle = mkBundle name target;
-      id = builtins.substring 11 16 (builtins.unsafeDiscardStringContext (builtins.baseNameOf bundle));
+      id = builtins.substring 11 16 (builtins.unsafeDiscardStringContext (baseNameOf bundle));
 
       binary = buildGoModule {
         pname = "nsm-${name}";

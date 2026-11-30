@@ -1,0 +1,2 @@
+---@class nsm.test.Set
+---@field [string] nsm.test.Set|fun()

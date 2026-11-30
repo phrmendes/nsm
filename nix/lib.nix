@@ -3,7 +3,7 @@
 let
   inherit (pkgs) lib;
 
-  version = (builtins.fromTOML (builtins.readFile (root + "/.cz.toml"))).tool.commitizen.version;
+  version = (fromTOML (builtins.readFile (root + "/.cz.toml"))).tool.commitizen.version;
 in
 {
   packages = {
@@ -17,10 +17,7 @@ in
         let
           binPath =
             with pkgs;
-            lib.makeBinPath (
-              [ util-linuxMinimal ]
-              ++ lib.optional stdenv.hostPlatform.isDarwin coreutils
-            );
+            lib.makeBinPath ([ util-linuxMinimal ] ++ lib.optional stdenv.hostPlatform.isDarwin coreutils);
         in
         ''
           #!${pkgs.coreutils}/bin/env -S NU_LIB_DIRS=${root}/cli ${lib.getExe pkgs.nushell} --no-config-file

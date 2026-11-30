@@ -15,7 +15,7 @@ end
 
 --- Show a message without ANSI colour codes, unless the message is empty.
 ---
----@param message any Message to display.
+---@param message string Message to display.
 ---@param level integer|nil Notification level, or nil for the default.
 function utils.notify(message, level)
   local text = strip_ansi(tostring(message))

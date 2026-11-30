@@ -23,10 +23,15 @@
           };
           launchers = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
             pkgs.lib.mapAttrs' (name: package: pkgs.lib.nameValuePair "nsm-${name}" package) (
-              pkgs.callPackage ./nix/launcher.nix {
-                root = self;
-                inherit versions;
-              }
+              removeAttrs
+                (pkgs.callPackage ./nix/launcher.nix {
+                  root = self;
+                  inherit versions;
+                })
+                [
+                  "override"
+                  "overrideDerivation"
+                ]
             )
           );
         in
@@ -34,7 +39,7 @@
           packages = {
             default = outputs.packages.nsm;
             nsm = outputs.packages.nsm;
-            neovim-plugin = outputs.packages.neovimPlugin;
+            nsm-nvim = outputs.packages.neovimPlugin;
           }
           // launchers;
 
