@@ -1,3 +1,9 @@
+## v1.3.4 (2026-12-01)
+
+### Fixes
+
+- export valid Nix packages and enforce strict Lua checks ([10dd432](https://github.com/phrmendes/nsm/commit/10dd43243f5ad328916dc10560b9bc34a08dbc17))
+
 ## v1.3.3 (2026-11-29)
 
 ### Fixes
