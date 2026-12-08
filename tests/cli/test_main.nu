@@ -1,10 +1,11 @@
 # nu-lint-ignore-file: catch_builtin_error_try, contains_to_regex_op, redundant_nu_subprocess, unused_helper_functions
 
 use std/assert
-use ./fixtures.nu [in-root make-dir run-tests write-text]
+use ./fixtures.nu [get-bash in-root make-dir run-tests write-text]
 
 const FIXTURES = path self fixtures.nu
 const TEST_RUNNER = path self tests.nu
+const PROJECT_RUNNER = path self ../../scripts/test.nu
 
 def main []: nothing -> nothing { run-tests $env.CURRENT_FILE }
 
@@ -26,6 +27,45 @@ def "test runner-refuses-an-empty-test-directory" []: nothing -> nothing {
         let result = nu --no-config-file $runner | complete
         assert ($result.exit_code != 0) 'an empty test directory fails'
         assert ($result.stderr | str contains 'No test files') $result.stderr
+    }
+}
+
+def "test runner-reports-a-failing-test-file" []: nothing -> nothing {
+    in-root {|root|
+        let runner = $root | path join tests.nu
+        cp $TEST_RUNNER $runner
+        write-text ($root | path join test_failure.nu) 'error make {msg: "test failed"}'
+        let result = nu --no-config-file $runner | complete
+        assert ($result.exit_code != 0) 'the test runner fails when a test file fails'
+        assert ($result.stderr | str contains 'test failed') $result.stderr
+    }
+}
+
+def "test project-runner-stops-when-a-suite-fails" []: nothing -> nothing {
+    for failed in [cli lua go] {
+        in-root {|root|
+            let scripts = $root | path join scripts
+            let cli = $root | path join tests cli
+            let bin = $root | path join bin
+            let marker = $root | path join commands
+            make-dir $scripts
+            make-dir $cli
+            make-dir $bin
+            make-dir ($root | path join launcher)
+            cp $PROJECT_RUNNER ($scripts | path join test.nu)
+            write-text ($cli | path join tests.nu) (if $failed == cli { 'error make {msg: "cli failed"}' } else { 'print "cli passed"' })
+            write-text ($bin | path join nvim) ([$'#!(get-bash)' 'echo nvim >> "$RUNNER_MARKER"' (if $failed == lua { 'exit 1' } else { 'exit 0' })] | str join (char nl))
+            write-text ($bin | path join go) ([$'#!(get-bash)' 'echo "go $1" >> "$RUNNER_MARKER"' (if $failed == go { '[ "$1" != test ]' } else { 'exit 0' })] | str join (char nl))
+            chmod +x ($bin | path join nvim) ($bin | path join go)
+            let result = with-env {PATH: ($env.PATH | prepend $bin), RUNNER_MARKER: $marker} {
+                nu --no-config-file ($scripts | path join test.nu) | complete
+            }
+            assert ($result.exit_code != 0) $'($failed) failure stops the runner'
+            let commands = if ($marker | path exists) { open --raw $marker | lines } else { [] }
+            if $failed == cli { assert equal $commands [] 'Lua and Go tests do not run after a CLI failure' }
+            if $failed == lua { assert equal $commands [nvim] 'Go tests do not run after a Lua failure' }
+            if $failed == go { assert equal $commands [nvim 'go test'] 'Go vet does not run after a Go test failure' }
+        }
     }
 }
 

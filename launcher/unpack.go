@@ -75,8 +75,6 @@ func extract(bundle io.Reader, folder string) error {
 			err = os.MkdirAll(path, 0o755)
 		case tar.TypeReg:
 			err = writeFile(path, reader, readOnly(header.FileInfo().Mode().Perm()))
-		case tar.TypeSymlink:
-			err = writeLink(folder, path, header.Linkname)
 		default:
 			err = fmt.Errorf("the archive has the unsupported entry %q", header.Name)
 		}
@@ -134,24 +132,6 @@ func writeFile(path string, source io.Reader, mode os.FileMode) error {
 	}
 
 	return os.Chmod(path, mode)
-}
-
-// writeLink creates a symbolic link, and refuses a target that leaves the folder.
-func writeLink(folder, path, target string) error {
-	resolved := target
-	if !filepath.IsAbs(target) {
-		resolved = filepath.Join(filepath.Dir(path), target)
-	}
-
-	if resolved != folder && !strings.HasPrefix(resolved, folder+string(os.PathSeparator)) {
-		return fmt.Errorf("the archive links %q outside the folder", target)
-	}
-
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-
-	return os.Symlink(target, path)
 }
 
 // removeStale deletes unpack folders that nobody finishes.

@@ -79,6 +79,7 @@ let
         src = root + "/launcher";
         vendorHash = null;
         buildFlags = [ "-trimpath" ];
+        doCheck = name == "linux-x86_64" && stdenvNoCC.hostPlatform.system == "x86_64-linux";
 
         tags = [ "bundle" ];
         ldflags = [
