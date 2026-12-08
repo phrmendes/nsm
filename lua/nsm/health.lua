@@ -26,12 +26,45 @@ local function report(name, value, hint, level)
   h.ok(name .. ": " .. value)
 end
 
+--- Report the resolved CLI version, or why its version command cannot run.
+---@param path string Resolved executable path.
+---@private
+local function check_version(path)
+  local ok, result = pcall(function() return vim.system({ path, "--version" }, { text = true, timeout = 1000 }):wait() end)
+
+  if not ok then
+    h.error("Cannot execute " .. path .. ": " .. tostring(result))
+    return
+  end
+
+  if result.code == 124 then
+    h.error(path .. " --version timed out after 1 second.")
+    return
+  end
+
+  if result.code ~= 0 then
+    h.error(path .. " --version failed (exit " .. result.code .. "): " .. vim.trim(result.stderr or ""))
+    return
+  end
+
+  local version = vim.trim(result.stdout or "")
+
+  if version == "" then
+    h.error(path .. " --version returned no version.")
+    return
+  end
+
+  h.ok("nsm version: " .. version)
+end
+
 --- Check that `nsm`, `bash`, Neovim 0.12, `git`, and `zoxide` are available.
 ---
 function health.check()
   h.start("nsm")
 
-  report("nsm", vim.fn.exepath("nsm"), "Install the nsm CLI and put it on PATH.", "error")
+  local path = vim.fn.exepath("nsm")
+  report("nsm", path, "Install the nsm CLI and put it on PATH.", "error")
+  if path ~= "" then check_version(path) end
   report(
     "Neovim 0.12 :connect command",
     vim.version.ge(vim.version(), { 0, 12 }) and vim.fn.exists(":connect") == 2 and "available" or nil,

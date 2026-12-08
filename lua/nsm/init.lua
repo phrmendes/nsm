@@ -47,9 +47,18 @@
 --- server running.
 ---
 --- The pickers use `vim.ui.select`, so the picker plugin that you installed
---- shows the rows. The list opens after `nsm pick` ends. A start that takes more
---- than 100 ms shows the messages of `nsm start`, for example
---- `Still loading the environment of <session>…` every 5 seconds.
+--- shows the rows. The list opens after `nsm pick` ends. The picker command has
+--- a 10-second timeout. Environment startup uses the CLI's `start.timeout` instead.
+---
+--- Only the latest switch request may open a picker or connect. `:Nsm`,
+--- `:Nsm new`, `:Nsm last`, and direct `connect()` calls supersede older requests.
+--- Cancelling the newer input does not revive an older request. Servers that
+--- older requests start keep running, but those requests cannot connect or notify.
+---
+--- A start that takes more than 100 ms shows the CLI's progress notices, for
+--- example `Still loading the environment of <session>…` every 5 seconds.
+--- Fast starts stay quiet. A failed start reports its complete stderr once as
+--- an error, rather than also streaming diagnostic lines as progress.
 ---
 --- Setup ~
 --- *nsm-setup*
@@ -137,8 +146,12 @@
 --- - `restore.file`: a Vimscript file, relative to the project, that a new
 ---   server runs. It runs project code, so enable it only for trusted projects.
 --- - `start.environment`: load the environment of the project, see |nsm-environment|.
---- - `start.timeout`: the seconds to wait for a server that loads an environment.
----   The default is 300.
+--- - `start.timeout`: a positive integer of seconds to wait for a server that
+---   loads an environment. The default is 300.
+---
+--- Project roots and icons must be strings. `start.environment` must be a boolean,
+--- and `restore.file` must be a string or null. Invalid configuration reports
+--- the file and key before startup.
 ---
 --- Environment ~
 --- *nsm-environment*
@@ -196,7 +209,14 @@
 --- *nsm-health*
 ---
 --- Run `:checkhealth nsm` to check the command, Neovim, and optional tools.
+--- The report shows the resolved CLI path and the result of `nsm --version`.
+--- A failed version command reports an error. The check waits at most one second
+--- and does not require matching CLI and plugin versions.
 --- The check cannot confirm whether the UI supports the connect event.
+---
+--- A socket path can use at most 103 UTF-8 bytes on macOS or 107 on Linux.
+--- If startup reports an oversized path, shorten the session name or `XDG_STATE_HOME`.
+--- This check preserves existing files and does not rename stored socket paths.
 ---
 ---@tag nsm
 ---@tag :Nsm
@@ -215,6 +235,7 @@
 local nsm = {}
 local mapped = nil ---@type string|nil
 local scope = nil ---@type string|nil
+local latest_request = 0
 
 -- Each subcommand is also a function of the plugin.
 local subcommands = { "kill", "last", "new" } ---@type string[]
@@ -222,6 +243,21 @@ local subcommands = { "kill", "last", "new" } ---@type string[]
 local utils = require("nsm.utils")
 
 local UNSAVED = 3
+local PICK_TIMEOUT = 10000
+
+--- Invalidate older switch requests and return the new request identifier.
+---@return integer request Latest switch request.
+---@private
+local function begin_request()
+  latest_request = latest_request + 1
+  return latest_request
+end
+
+--- Check whether a switch request is still current. Other operations have no request.
+---@param request integer|nil Switch request identifier, or nil for another operation.
+---@return boolean current Whether callbacks may still act.
+---@private
+local function is_current(request) return request == nil or request == latest_request end
 
 --- Return the name of the row, or its path when it has no session.
 ---
@@ -243,8 +279,9 @@ end
 ---@param items table[] Picker rows to select from.
 ---@param on_choice fun(item: table) Receives the selected row.
 ---@param opts nsm.PickOptions Options that control empty-list messages.
+---@param request integer|nil Switch request identifier, or nil for another operation.
 ---@private
-local function select_row(items, on_choice, opts)
+local function select_row(items, on_choice, opts, request)
   if #items == 0 then
     local message = opts.sessions and "There are no sessions." or "There is nothing to pick. Start a session with `nsm new <name>`."
     return utils.notify(message, vim.log.levels.WARN)
@@ -254,20 +291,22 @@ local function select_row(items, on_choice, opts)
     prompt = "nsm> ",
     format_item = function(item) return item.label end,
   }, function(item)
-    if item then on_choice(item) end
+    if item and is_current(request) then on_choice(item) end
   end)
 end
 
 --- Select a session or directory.
 ---@param opts nsm.PickOptions Options that control which rows are listed.
 ---@param on_choice fun(item: table) Receives the selected row.
+---@param request integer|nil Switch request identifier, or nil for another operation.
 ---@private
-local function pick(opts, on_choice)
+local function pick(opts, on_choice, request)
   local command = { "nsm", "pick" }
   if opts.sessions then table.insert(command, "--sessions") end
   if scope and scope ~= "" then vim.list_extend(command, { "--scope", scope }) end
 
   utils.run(command, function(output)
+    if not is_current(request) then return end
     local ok, items = pcall(vim.json.decode, output, { luanil = { object = true } })
     if not ok or not vim.islist(items) then
       utils.notify("nsm returned invalid picker data", vim.log.levels.ERROR)
@@ -287,21 +326,26 @@ local function pick(opts, on_choice)
       return
     end
 
-    select_row(items, on_choice, opts)
-  end)
+    select_row(items, on_choice, opts, request)
+  end, function(result)
+    if not is_current(request) then return end
+    local message = result.code == 124 and "nsm picker timed out after 10 seconds." or utils.get_message(command, result)
+    utils.notify(message, vim.log.levels.ERROR)
+  end, nil, PICK_TIMEOUT)
 end
 
---- Show the stderr lines of the command only after 100 ms, so a fast switch shows nothing.
+--- Show CLI progress after 100 ms, and reserve diagnostics for one final error.
 ---
 ---@param command string[] Command and arguments that return a server socket.
+---@param request integer Latest switch request identifier.
 ---@private
-local function run_and_connect(command)
+local function run_and_connect(command, request)
   local done = false
   local visible = false
   local pending = {} ---@type string[]
 
   vim.defer_fn(function()
-    if done then return end
+    if done or not is_current(request) then return end
 
     visible = true
     vim.iter(pending):each(function(line) utils.notify(line) end)
@@ -310,11 +354,13 @@ local function run_and_connect(command)
 
   utils.run(command, function(socket)
     done = true
-    if socket and socket ~= "" then nsm.connect(socket) end
+    if is_current(request) and socket and socket ~= "" then nsm.connect(socket) end
   end, function(result)
     done = true
-    utils.notify(utils.get_message(command, result), vim.log.levels.ERROR)
+    if is_current(request) then utils.notify(utils.get_message(command, result), vim.log.levels.ERROR) end
   end, function(line)
+    if done or not is_current(request) then return end
+    if not (vim.startswith(line, "Starting ") or vim.startswith(line, "Loading the environment of ") or vim.startswith(line, "Still loading the environment of ")) then return end
     if visible then
       utils.notify(line)
       return
@@ -326,14 +372,16 @@ end
 
 --- Start a session and connect to it.
 ---@param target string Session name or directory path.
+---@param request integer Latest switch request identifier.
 ---@private
-local function start_and_connect(target) run_and_connect({ "nsm", "start", target }) end
+local function start_and_connect(target, request) run_and_connect({ "nsm", "start", target }, request) end
 
 --- Attach the current UI to the Neovim server at `address`.
 ---
 ---@param address string Server socket address.
 ---@return string|nil error Connection error, or nil on success.
 function nsm.connect(address)
+  begin_request()
   local ok, err = pcall(function() vim.cmd({ cmd = "connect", args = { address } }) end)
   if not ok then
     err = tostring(err)
@@ -346,7 +394,8 @@ end
 --- with `:connect`.
 ---
 function nsm.switch()
-  pick({}, function(item) start_and_connect(get_target(item)) end)
+  local request = begin_request()
+  pick({}, function(item) start_and_connect(get_target(item), request) end, request)
 end
 
 --- Pick a session and stop it.
@@ -375,16 +424,17 @@ end
 --- Ask for a directory, then start a session for it and attach the current UI.
 ---
 function nsm.new()
+  local request = begin_request()
   vim.ui.input({ prompt = "nsm directory> ", default = vim.fn.getcwd(), completion = "dir" }, function(input)
-    if not input or input == "" then return end
+    if not is_current(request) or not input or input == "" then return end
 
-    start_and_connect(vim.fs.normalize(vim.fs.abspath(input)))
+    start_and_connect(vim.fs.normalize(vim.fs.abspath(input)), request)
   end)
 end
 
 --- Switch the current UI to the session that you opened before the current one.
 ---
-function nsm.last() run_and_connect({ "nsm", "last", "--print" }) end
+function nsm.last() run_and_connect({ "nsm", "last", "--print" }, begin_request()) end
 
 --- Return the name of the session that runs this Neovim, or nil.
 ---

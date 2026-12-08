@@ -304,7 +304,8 @@ T["integration"]["refuses and force-stops a real dirty session"] = function()
   eq(result.notifications, { "Stopped project." })
 end
 
-T["health"] = test.new_set()
+local health_cases = test.new_set() ---@type table<string, fun()>
+T["health"] = health_cases
 
 T["health"]["shows missing tools and UI guidance in checkhealth"] = function()
   ---@type string
@@ -480,5 +481,215 @@ T["current"]["renders the statusline with and without a session"] = function()
 
   eq(result, { present = "work", absent = "" })
 end
+
+local request_cases = test.new_set() ---@type table<string, fun()>
+T["requests"] = request_cases
+
+T["requests"]["only the latest picker may appear and its old selection cannot connect"] = function()
+  ---@type {pickers: integer, connects: string[], notifications: string[]}
+  local result = child.lua([[
+    local exits, choices, connects = {}, {}, {}
+    vim.system = function(_, _, on_exit)
+      table.insert(exits, on_exit)
+      return {}
+    end
+    vim.ui.select = function(_, _, callback) table.insert(choices, callback) end
+    vim.cmd = function(command) table.insert(connects, command.args[1]) end
+    local nsm = require("nsm")
+    local rows = '[{"label":"work","name":"work","path":"/tmp"}]'
+    nsm.switch()
+    nsm.switch()
+    exits[1]({ code = 0, stdout = rows, stderr = "" })
+    H.flush()
+    assert(#choices == 0, "an obsolete picker appeared")
+    exits[2]({ code = 0, stdout = rows, stderr = "" })
+    H.flush()
+    vim.ui.input = function(_, callback) callback(nil) end
+    nsm.new()
+    choices[1]({ label = "work", name = "work", path = "/tmp" })
+    assert(#exits == 2, "an obsolete selection started a server")
+    return { pickers = #choices, connects = connects, notifications = H.texts() }
+  ]])
+  eq(result, { pickers = 1, connects = {}, notifications = {} })
+end
+
+vim.iter({ "new", "last", "connect" }):each(function(action)
+  request_cases[action .. " supersedes an old start even if the new input is cancelled"] = function()
+    ---@type {connects: string[], notifications: string[]}
+    local result = child.lua(
+      [[
+      local action = ...
+      local callbacks, connects, input = {}, {}, nil
+      vim.system = function(_, opts, on_exit)
+        table.insert(callbacks, { exit = on_exit, stderr = opts.stderr })
+        return {}
+      end
+      vim.ui.input = function(_, callback) input = callback end
+      vim.cmd = function(command) table.insert(connects, command.args[1]) end
+      local nsm = require("nsm")
+      nsm.new()
+      input("/tmp/old")
+      if action == "new" then
+        nsm.new()
+        input(nil)
+      elseif action == "last" then
+        nsm.last()
+        callbacks[2].exit({ code = 0, stdout = "/new.sock", stderr = "" })
+      else
+        nsm.connect("/direct.sock")
+      end
+      callbacks[1].stderr(nil, "Starting old…\n")
+      callbacks[1].exit({ code = 0, stdout = "/old.sock", stderr = "" })
+      H.flush()
+      vim.wait(150)
+      return { connects = connects, notifications = H.texts() }
+    ]],
+      { action }
+    )
+    eq(result.connects, action == "new" and {} or { action == "last" and "/new.sock" or "/direct.sock" })
+    eq(result.notifications, {})
+  end
+end)
+
+T["requests"]["an old input callback cannot start a server after a switch"] = function()
+  ---@type {calls: string[], notifications: string[]}
+  local result = child.lua([[
+    local input, finish, calls = nil, nil, {}
+    vim.system = function(command, _, on_exit)
+      table.insert(calls, table.concat(command, " "))
+      finish = on_exit
+      return {}
+    end
+    vim.ui.input = function(_, callback) input = callback end
+    local nsm = require("nsm")
+    nsm.new()
+    nsm.switch()
+    input("/tmp/old")
+    finish({ code = 124, signal = 15, stdout = "", stderr = "" })
+    nsm.new()
+    H.flush()
+    return { calls = calls, notifications = H.texts() }
+  ]])
+  eq(result, { calls = { "nsm pick" }, notifications = {} })
+end
+
+T["requests"]["superseded failures stay silent"] = function()
+  ---@type string[]
+  local result = child.lua([[
+    local finish
+    vim.system = function(_, _, on_exit) finish = on_exit; return {} end
+    vim.ui.input = function(_, callback) callback(nil) end
+    local nsm = require("nsm")
+    nsm.last()
+    nsm.new()
+    finish({ code = 1, stdout = "", stderr = "old failure" })
+    H.flush()
+    vim.wait(150)
+    return H.texts()
+  ]])
+  eq(result, {})
+end
+
+T["progress"] = test.new_set()
+
+T["progress"]["a slow failure shows progress and reports its diagnostics only once"] = function()
+  ---@type {early: string[], final: string[], levels: integer[]}
+  local result = child.lua([[
+    local finish, stderr
+    vim.system = function(_, opts, on_exit) finish, stderr = on_exit, opts.stderr; return {} end
+    local nsm = require("nsm")
+    nsm.last()
+    stderr(nil, "Starting work…\nLoading the environment of work with direnv…\n")
+    H.flush()
+    vim.wait(150)
+    stderr(nil, "Still loading the environment of work… 5 s\n")
+    stderr(nil, "[E] The environment did not load:\ndirenv: blocked\nfull detail")
+    H.flush()
+    local early = H.texts()
+    finish({ code = 1, signal = 0, stdout = "", stderr = "" })
+    H.flush()
+    return { early = early, final = H.texts(), levels = vim.tbl_map(function(entry) return entry.level or 0 end, H.notifications) }
+  ]])
+  eq(result.early, { "Starting work…", "Loading the environment of work with direnv…", "Still loading the environment of work… 5 s" })
+  eq(#result.final, 4)
+  assert(result.final[4]:find("[E] The environment did not load:\ndirenv: blocked\nfull detail", 1, true))
+  eq(result.levels[4], vim.log.levels.ERROR)
+end
+
+T["progress"]["a fast successful start stays quiet and has no picker timeout"] = function()
+  ---@type {notifications: string[], connects: string[], timeout: boolean}
+  local result = child.lua([[
+    local connects, timeout = {}, false
+    vim.cmd = function(command) table.insert(connects, command.args[1]) end
+    vim.system = function(_, opts, on_exit)
+      timeout = opts.timeout ~= nil
+      opts.stderr(nil, "Starting work…\n")
+      on_exit({ code = 0, signal = 0, stdout = "/work.sock", stderr = "" })
+      return {}
+    end
+    vim.ui.input = function(_, callback) callback("/tmp") end
+    require("nsm").new()
+    H.flush()
+    vim.wait(150)
+    return { notifications = H.texts(), connects = connects, timeout = timeout }
+  ]])
+  eq(result, { notifications = {}, connects = { "/work.sock" }, timeout = false })
+end
+
+T["picker timeout"] = test.new_set()
+
+T["picker timeout"]["only picker calls receive ten seconds and timeout reports one error"] = function()
+  ---@type {timeout: integer, selected: boolean, notifications: string[]}
+  local result = child.lua([[
+    local timeout, selected = 0, false
+    vim.system = function(_, opts, on_exit)
+      timeout = opts.timeout
+      on_exit({ code = 124, signal = 15, stdout = "", stderr = "" })
+      return {}
+    end
+    vim.ui.select = function() selected = true end
+    require("nsm").switch()
+    H.flush()
+    return { timeout = timeout, selected = selected, notifications = H.texts() }
+  ]])
+  eq(result, { timeout = 10000, selected = false, notifications = { "nsm picker timed out after 10 seconds." } })
+end
+
+T["health"]["reports the resolved executable and its runnable version"] = function()
+  ---@type {report: string, path: string}
+  local result = child.lua([[
+    local bin = vim.fs.joinpath(vim.env.HOME, "bin")
+    vim.fn.mkdir(bin, "p")
+    local path = vim.fs.joinpath(bin, "nsm")
+    vim.fn.writefile({ "#!/bin/sh", "echo 'nsm 99.0.0'" }, path)
+    assert(vim.uv.fs_chmod(path, 493))
+    vim.env.PATH = bin .. ":" .. vim.env.PATH
+    vim.cmd("checkhealth nsm")
+    return { report = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"), path = path }
+  ]])
+  assert(result.report:find(result.path, 1, true))
+  assert(result.report:find("nsm 99.0.0", 1, true))
+end
+
+vim.iter({ { name = "failed", body = "echo 'version broken' >&2; exit 7", message = "version broken" }, { name = "stalled", body = "exec sleep 10", message = "timed out" } }):each(function(case)
+  health_cases["reports a " .. case.name .. " version command"] = function()
+    ---@type string
+    local report = child.lua(
+      [[
+      local body = ...
+      local bin = vim.fs.joinpath(vim.env.HOME, "bin")
+      vim.fn.mkdir(bin, "p")
+      local path = vim.fs.joinpath(bin, "nsm")
+      vim.fn.writefile({ "#!/bin/sh", body }, path)
+      assert(vim.uv.fs_chmod(path, 493))
+      vim.env.PATH = bin .. ":" .. vim.env.PATH
+      vim.cmd("checkhealth nsm")
+      return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    ]],
+      { case.body }
+    )
+    assert(report:find(case.message, 1, true))
+  end
+end)
 
 return T

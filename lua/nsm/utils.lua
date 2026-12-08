@@ -41,9 +41,10 @@ end
 ---@param on_success fun(stdout: string) Receives trimmed standard output on success.
 ---@param on_failure fun(result: vim.SystemCompleted)|nil Receives the process result on failure, or nil to notify.
 ---@param on_stderr fun(line: string)|nil Receives each standard error line, or nil.
-function utils.run(command, on_success, on_failure, on_stderr)
+---@param timeout integer|nil Process timeout in milliseconds, or nil for no timeout.
+function utils.run(command, on_success, on_failure, on_stderr, timeout)
   local on_error = on_failure or function(result) utils.notify(utils.get_message(command, result), vim.log.levels.ERROR) end
-  local options = { text = true }
+  local options = { text = true, timeout = timeout }
 
   local chunks = {}
   local partial = ""

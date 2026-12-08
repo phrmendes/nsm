@@ -56,9 +56,18 @@ The plugin also sets `<Plug>(nsm-switch)`, `<Plug>(nsm-last)`,
 server running.
 
 The pickers use `vim.ui.select`, so the picker plugin that you installed
-shows the rows. The list opens after `nsm pick` ends. A start that takes more
-than 100 ms shows the messages of `nsm start`, for example
-`Still loading the environment of <session>…` every 5 seconds.
+shows the rows. The list opens after `nsm pick` ends. The picker command has
+a 10-second timeout. Environment startup uses the CLI's `start.timeout` instead.
+
+Only the latest switch request may open a picker or connect. `:Nsm`,
+`:Nsm new`, `:Nsm last`, and direct `connect()` calls supersede older requests.
+Cancelling the newer input does not revive an older request. Servers that
+older requests start keep running, but those requests cannot connect or notify.
+
+A start that takes more than 100 ms shows the CLI's progress notices, for
+example `Still loading the environment of <session>…` every 5 seconds.
+Fast starts stay quiet. A failed start reports its complete stderr once as
+an error, rather than also streaming diagnostic lines as progress.
 
 Setup ~
 *nsm-setup*
@@ -146,8 +155,12 @@ Create `~/.config/.nsm.nuon`. Every key is optional.
 - `restore.file`: a Vimscript file, relative to the project, that a new
   server runs. It runs project code, so enable it only for trusted projects.
 - `start.environment`: load the environment of the project, see |nsm-environment|.
-- `start.timeout`: the seconds to wait for a server that loads an environment.
-  The default is 300.
+- `start.timeout`: a positive integer of seconds to wait for a server that
+  loads an environment. The default is 300.
+
+Project roots and icons must be strings. `start.environment` must be a boolean,
+and `restore.file` must be a string or null. Invalid configuration reports
+the file and key before startup.
 
 Environment ~
 *nsm-environment*
@@ -205,7 +218,14 @@ Troubleshooting ~
 *nsm-health*
 
 Run `:checkhealth nsm` to check the command, Neovim, and optional tools.
+The report shows the resolved CLI path and the result of `nsm --version`.
+A failed version command reports an error. The check waits at most one second
+and does not require matching CLI and plugin versions.
 The check cannot confirm whether the UI supports the connect event.
+
+A socket path can use at most 103 UTF-8 bytes on macOS or 107 on Linux.
+If startup reports an oversized path, shorten the session name or `XDG_STATE_HOME`.
+This check preserves existing files and does not rename stored socket paths.
 
 ------------------------------------------------------------------------------
 Class ~
