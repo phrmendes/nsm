@@ -1,3 +1,11 @@
+## v1.3.5 (2026-12-08)
+
+### Fixes
+
+- **plugin**: protect async switches and report health ([368061f](https://github.com/phrmendes/nsm/commit/368061f8be2fd90ece13dd74ad01b5913bdc5052))
+- **cli**: harden session workflows and configuration ([0a83b90](https://github.com/phrmendes/nsm/commit/0a83b90960434d6f1e1355d59ec141b6d68d7bcd))
+- **launcher**: reject symlinks in release bundles ([0d3d39b](https://github.com/phrmendes/nsm/commit/0d3d39babc67be154fe44a207692d1a7dc0744d7))
+
 ## v1.3.4 (2026-12-01)
 
 ### Fixes
