@@ -156,8 +156,8 @@ def "test list-formats-empty-and-populated-stores" []: nothing -> nothing {
             make-dir $inactive_path
             save-session active $active_path | ignore
             save-session inactive $inactive_path | ignore
-            let active_socket = (get-session active).socket
-            let inactive_socket = (get-session inactive).socket
+            let active_socket = ('active' | get-session).socket
+            let inactive_socket = ('inactive' | get-session).socket
             query-store ($root | path join nsm sessions.db) 'update sessions set attached_at = :time where name = :name' --params {
                 time: 1_700_000_000_000_000_000
                 name: active

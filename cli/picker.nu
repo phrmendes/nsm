@@ -1,8 +1,8 @@
 # nu-lint-ignore-file: block_brace_spacing
 
 use config.nu [get-config]
-use lib.nu [fail get-project-path warn]
-use server.nu [is-alive]
+use lib.nu [fail get-display-path warn]
+use server.nu [get-status-check]
 use store.nu [list-recent-sessions]
 
 const PROJECT_DEPTH = 4
@@ -15,16 +15,28 @@ def get-icon [source: string]: record<running: string, stored: string, directory
 }
 
 # Return the label of a row: its icon, its path, and the zoxide tag.
-def get-label [row: record<path: string, source: string>, options: record<icons: record<running: string, stored: string, directory: string>, roots: list<string>>]: nothing -> string {
+def get-label [options: record<icons: record<running: string, stored: string, directory: string>, roots: list<string>>]: record<path: string, source: string> -> string {
+    let row = $in
     let icon = $options.icons | get-icon $row.source
-    let path = get-project-path $row.path ...$options.roots
+    let target = $row.path | path expand
+    let root = $options.roots | where {|candidate|
+        let prefix = if $candidate == '/' { '/' } else { $'($candidate)/' }
+        $target != $candidate and ($target | str starts-with $prefix)
+    } | get --optional 0
+    let path = if $root == null {
+        $row.path | get-display-path
+    } else {
+        let offset = ($root | str length) + (if $root == '/' { 0 } else { 1 })
+        $target | str substring $offset..
+    }
     let suffix = if $row.source == zoxide { ' [Z]' } else { '' }
 
     $"($icon) ($path)($suffix)"
 }
 
 # Return the scope from the argument or from `NSM_SCOPE`, or an empty string.
-def get-scope [scope: string]: nothing -> string {
+def get-scope []: string -> string {
+    let scope = $in
     let scope = if ($scope | is-not-empty) {
         $scope
     } else {
@@ -48,24 +60,24 @@ def list-zoxide []: nothing -> list<string> {
     zoxide query --list | lines
 }
 
-# Check whether a path is inside the scope. An empty scope keeps every path.
-def in-scope [path: string, scope: string]: nothing -> bool {
+# Check whether an expanded path is inside an expanded scope, or keep it when the scope is empty.
+def in-scope [scope: string]: string -> bool {
+    let path = $in
     if ($scope | is-empty) {
         return true
     }
 
-    let target = $path | path expand
-    let scope = $scope | path expand
-
-    $target == $scope or ($target | str starts-with $"($scope)/")
+    let prefix = if $scope == '/' { '/' } else { $"($scope)/" }
+    $path == $scope or ($path | str starts-with $prefix)
 }
 
 # Return the picker rows of the sessions, without the excluded name.
 def list-session-rows [exclude: string, options: record<icons: record<running: string, stored: string, directory: string>, roots: list<string>>]: nothing -> table<label: string, name: oneof<string, nothing>, path: string, source: string> {
+    let check = get-status-check
     list-recent-sessions
     | where name != $exclude
-    | insert source {|session| if (is-alive $session.socket) { 'running' } else { 'stored' } }
-    | insert label {|session| get-label $session $options }
+    | insert source {|session| if (do $check $session.socket) { 'running' } else { 'stored' } }
+    | insert label {|session| $session | get-label $options }
     | select label name path source
 }
 
@@ -75,12 +87,13 @@ def make-directory-rows [source: string, options: record<icons: record<running: 
     | wrap path
     | insert name null
     | insert source $source
-    | insert label {|row| get-label $row $options }
+    | insert label {|row| $row | get-label $options }
     | select label name path source
 }
 
 # Return the session name of a picker row, or its directory when the row has no session.
-export def get-pick-target [row: record<name: oneof<string, nothing>, path: string>]: nothing -> string {
+export def get-pick-target []: record<name: oneof<string, nothing>, path: string> -> string {
+    let row = $in
     let name = $row.name
 
     if ($name | is-empty) {
@@ -104,17 +117,16 @@ export def pick-candidate [--exclude: string = '', --sessions, --scope: string =
         return null
     }
 
-    get-pick-target $picked
+    $picked | get-pick-target
 }
 
-# Return the git repositories below the configured project roots.
-export def list-projects []: nothing -> list<string> {
-    (get-config).projects
+# Return the git repositories below expanded project roots.
+export def list-projects []: list<string> -> list<string> {
+    let roots = $in
+    $roots
     | each {|root|
-        let directory = $root | path expand
-
-        if ($directory | path exists) {
-            glob --depth $PROJECT_DEPTH $"($directory)/**/.git" | path dirname
+        if ($root | path exists) {
+            glob --depth $PROJECT_DEPTH $"($root)/**/.git" | path dirname
         } else {
             []
         }
@@ -126,21 +138,24 @@ export def list-projects []: nothing -> list<string> {
 # Return the picker rows as a stream, one source at a time.
 export def list-candidates [--exclude: string = '', --sessions, --scope: string = '']: nothing -> table<label: string, name: oneof<string, nothing>, path: string, source: string> {
     let config = get-config
-    let options = {icons: $config.icons, roots: $config.projects}
-    let scope = get-scope $scope
+    let roots = $config.projects | each { path expand } | uniq
+    let options = {
+        icons: $config.icons
+        roots: ($roots | sort-by {|root| $root | str length } | reverse)
+    }
+    let scope = $scope | get-scope
 
     let known = list-session-rows $exclude $options
 
     if $sessions {
-        return ($known | where (in-scope $it.path $scope))
+        return ($known | where (($it.path | path expand) | in-scope $scope))
     }
-
-    let roots = $config.projects | each {|root| $root | path expand }
 
     let sources = [
         {|| $known }
         {||
-            list-projects
+            $roots
+            | list-projects
             | where { ($in | path exists) and $in not-in $known.path }
             | make-directory-rows directory $options
         }
@@ -148,7 +163,8 @@ export def list-candidates [--exclude: string = '', --sessions, --scope: string 
             list-zoxide
             | where {
                 let path = $in
-                ($path | path exists) and $path not-in $known.path and (not ($roots | any {|root| in-scope $path $root }))
+                let target = $path | path expand
+                ($path | path exists) and $path not-in $known.path and (not ($roots | any {|root| $target | in-scope $root }))
             }
             | first $ZOXIDE_LIMIT
             | make-directory-rows zoxide $options
@@ -157,5 +173,5 @@ export def list-candidates [--exclude: string = '', --sessions, --scope: string 
 
     $sources
     | each --flatten {|source| do $source }
-    | where (in-scope $it.path $scope)
+    | where (($it.path | path expand) | in-scope $scope)
 }

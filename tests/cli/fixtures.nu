@@ -25,11 +25,15 @@ export def in-root [body: closure]: nothing -> nothing {
     try {
         do $body $root
     } catch {|err|
-        try { remove-path $root } catch {|cleanup| print --stderr $'Cannot clean up ($root): ($cleanup.msg)' }
+        try {
+            $root | remove-path
+        } catch {|cleanup|
+            print --stderr $'Cannot clean up ($root): ($cleanup.msg)'
+        }
         error make $err
     }
 
-    remove-path $root
+    $root | remove-path
 }
 
 # Run a closure against an empty session store in a temporary directory.
@@ -80,16 +84,16 @@ export def query-store [db: path, sql: string, --params: record = {}]: nothing -
 export def spawn-server [socket: path, ...files: path]: nothing -> nothing {
     job spawn { nvim --clean --headless --listen $socket ...$files | complete | ignore } | ignore
 
-    if not (wait-until { is-alive $socket }) {
+    if not (wait-until { $socket | is-alive }) {
         fail $'Cannot start a test server on ($socket).'
     }
 }
 
 # Stop a test server, including one that does not answer remote commands.
 export def stop-server [socket: path]: nothing -> nothing {
-    let pid = find-server-pid $socket
+    let pid = $socket | find-server-pid
     if $pid == null {
-        if (is-alive $socket) { fail $'Cannot find the test server on ($socket).' }
+        if ($socket | is-alive) { fail $'Cannot find the test server on ($socket).' }
         return
     }
 

@@ -133,7 +133,7 @@ def "test picker-target-uses-the-name-or-the-directory" []: nothing -> nothing {
         }
     ]
     for case in $cases {
-        assert equal (get-pick-target $case.row) $case.expected $case.name
+        assert equal ($case.row | get-pick-target) $case.expected $case.name
     }
 }
 
@@ -241,9 +241,9 @@ def "test pick-prints-json-rows" []: nothing -> nothing {
             create-store
             save-session running $running_path
             save-session stored $stored_path
-            let socket = (get-session running).socket
+            let socket = ('running' | get-session).socket
             spawn-server $socket
-            make-file (get-session stored).socket
+            make-file ('stored' | get-session).socket
 
             let result = nu --no-config-file cli/main.nu pick --sessions | complete
             assert equal $result.exit_code 0 $result.stderr
@@ -292,6 +292,28 @@ def "test pick-filters-sessions-by-scope" []: nothing -> nothing {
     }
 }
 
+def "test root-scope-includes-sessions-and-labels-them-relative-to-root" []: nothing -> nothing {
+    in-root {|root|
+        let project = $root | path join project
+        make-dir $project
+        write-text ($root | path join .nsm.nuon) ({projects: ['/']} | to nuon)
+
+        with-shim-env $root ($root | path join bin) {
+            create-store
+            save-session work $project | ignore
+            save-session fsroot / | ignore
+            let result = with-env {XDG_CONFIG_HOME: $root, NSM_SESSION: '', NSM_SCOPE: ''} {
+                nu --no-config-file cli/main.nu pick --sessions --scope / | complete
+            }
+            assert equal $result.exit_code 0 $result.stderr
+            let rows = $result.stdout | from-json
+            assert equal ($rows | get name | sort) [fsroot work] 'root scope includes itself and descendants'
+            assert equal ($rows | where name == work | first | get label) $'⚫ ($project | str substring 1..)' 'root labels omit the leading slash'
+            assert equal ($rows | where name == fsroot | first | get label) '⚫ /' 'the root itself keeps its path'
+        }
+    }
+}
+
 def "test zoxide-rows-skip-sessions-and-project-roots" []: nothing -> nothing {
     in-root {|root|
         let bin = $root | path join bin
@@ -336,9 +358,9 @@ def "test stalled-servers-are-listed-at-once" []: nothing -> nothing {
         let project = $root | path join project
         make-dir $project
         save-session slow $project
-        let socket = (get-session slow).socket
+        let socket = ('slow' | get-session).socket
         spawn-server $socket
-        let pid = find-server-pid $socket
+        let pid = $socket | find-server-pid
 
         finally {|| stop-server $socket } {
             ^kill -s STOP $pid

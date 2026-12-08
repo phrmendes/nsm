@@ -13,7 +13,8 @@ def get-db-file []: nothing -> string {
 }
 
 # Run SQL with named parameters against the sessions database.
-def run-sql [query: string, --params: record = {}]: nothing -> table {
+def run-sql [--params: record = {}]: string -> table {
+    let query = $in
     try {
         open (get-db-file) | query db $query --params $params
     } catch {|err|
@@ -28,39 +29,44 @@ def get-time []: nothing -> int {
 
 # Convert the attachment times of an older store from seconds to nanoseconds.
 def migrate-store []: nothing -> nothing {
-    let version = run-sql 'select user_version from pragma_user_version' | first | get user_version
+    let version = 'select user_version from pragma_user_version' | run-sql | first | get user_version
 
     if $version < 1 {
-        run-sql 'create table if not exists nsm_migrations (version integer primary key)' | ignore
-        run-sql 'create trigger if not exists nsm_migrate_attached_at after insert on nsm_migrations
+        'create table if not exists nsm_migrations (version integer primary key)' | run-sql | ignore
+        'create trigger if not exists nsm_migrate_attached_at after insert on nsm_migrations
             when new.version = 1 begin
                 update sessions set attached_at = attached_at * 1000000000 where attached_at is not null;
-            end' | ignore
-        run-sql 'insert or ignore into nsm_migrations (version) values (1)' | ignore
-        run-sql 'pragma user_version = 1' | ignore
+            end' | run-sql | ignore
+        'insert or ignore into nsm_migrations (version) values (1)' | run-sql | ignore
+        'pragma user_version = 1' | run-sql | ignore
     }
 }
 
 # Return the socket path of a new session.
-def make-socket-path [name: string]: nothing -> string {
+def make-socket-path []: string -> string {
+    let name = $in
     get-state-dir | path join $'($name).sock'
 }
 
 # Return the session with a name, or nothing.
-export def find-session [name: string]: nothing -> oneof<record<name: string, path: string, socket: string>, nothing> {
-    run-sql 'select name, path, socket from sessions where name = :name' --params {name: $name}
+export def find-session []: string -> oneof<record<name: string, path: string, socket: string>, nothing> {
+    let name = $in
+    'select name, path, socket from sessions where name = :name'
+    | run-sql --params {name: $name}
     | get --optional 0
 }
 
 # Return the session that uses a directory, or nothing.
-export def find-session-by-path [path: path]: nothing -> oneof<record<name: string, path: string>, nothing> {
-    run-sql 'select name, path from sessions where path = :path' --params {path: $path}
+export def find-session-by-path []: string -> oneof<record<name: string, path: string>, nothing> {
+    let path = $in
+    'select name, path from sessions where path = :path'
+    | run-sql --params {path: $path}
     | get --optional 0
 }
 
 # Return the name of every session.
 export def list-session-names []: nothing -> list<string> {
-    run-sql 'select name from sessions' | get name
+    'select name from sessions' | run-sql | get name
 }
 
 # Create the sessions database and its table, and migrate an old database.
@@ -85,7 +91,7 @@ export def create-store []: nothing -> nothing {
 
     for _ in 1..500 {
         let failure = try {
-            run-sql 'select 1' | ignore
+            'select 1' | run-sql | ignore
             null
         } catch {|err| $err }
         if $failure == null {
@@ -99,42 +105,43 @@ export def create-store []: nothing -> nothing {
     if not $ready { error make $last_error }
 
     if $initializing {
-        run-sql 'drop table if exists seed' | ignore
+        'drop table if exists seed' | run-sql | ignore
     }
 
-    run-sql 'create table if not exists sessions (
+    'create table if not exists sessions (
         name text primary key,
         path text not null,
         socket text not null,
         created_at integer not null,
         attached_at integer
-    )' | ignore
+    )' | run-sql | ignore
 
-    run-sql 'create table if not exists session_locks (
+    'create table if not exists session_locks (
         name text primary key,
         owner integer not null,
         token text not null
-    )' | ignore
+    )' | run-sql | ignore
 
     migrate-store
 }
 
 # Claim a lock when it has no owner, and return its current owner.
 export def claim-lock [name: string, owner: int, token: string]: nothing -> oneof<record<owner: int, token: string>, nothing> {
-    run-sql 'insert into session_locks (name, owner, token) values (:name, :owner, :token)
-        on conflict (name) do nothing' --params {name: $name, owner: $owner, token: $token} | ignore
+    'insert into session_locks (name, owner, token) values (:name, :owner, :token)
+        on conflict (name) do nothing' | run-sql --params {name: $name, owner: $owner, token: $token} | ignore
 
-    run-sql 'select owner, token from session_locks where name = :name' --params {name: $name} | get --optional 0
+    'select owner, token from session_locks where name = :name' | run-sql --params {name: $name} | get --optional 0
 }
 
 # Release a lock only when its token still matches.
 export def release-lock [name: string, token: string]: nothing -> nothing {
-    run-sql 'delete from session_locks where name = :name and token = :token' --params {name: $name, token: $token} | ignore
+    'delete from session_locks where name = :name and token = :token' | run-sql --params {name: $name, token: $token} | ignore
 }
 
 # Return the session with a name, or fail.
-export def get-session [name: string]: nothing -> record<name: string, path: string, socket: string> {
-    let session = find-session $name
+export def get-session []: string -> record<name: string, path: string, socket: string> {
+    let name = $in
+    let session = $name | find-session
 
     if $session == null {
         fail $'No session is named ($name).'
@@ -149,49 +156,45 @@ export def save-session [name: string, path: path]: nothing -> record<name: stri
         values (:name, :path, :socket, :now)
         on conflict (name) do update set path = excluded.path'
 
-    run-sql $upsert --params {
+    $upsert | run-sql --params {
         name: $name
         path: $path
-        socket: (make-socket-path $name)
+        socket: ($name | make-socket-path)
         now: (get-time)
     } | ignore
 
-    get-session $name
+    $name | get-session
 }
 
 # Return the sessions ordered by name.
 export def list-sessions []: nothing -> table<name: string, path: string, socket: string, attached_at: oneof<int, nothing>> {
-    run-sql 'select name, path, socket, attached_at from sessions order by name'
+    'select name, path, socket, attached_at from sessions order by name' | run-sql
 }
 
 # Return the sessions ordered by the most recent attach.
 export def list-recent-sessions []: nothing -> table<name: string, path: string, socket: string> {
-    run-sql 'select name, path, socket from sessions order by attached_at desc'
+    'select name, path, socket from sessions order by attached_at desc' | run-sql
 }
 
 # Return the name of the session that was attached before the current one.
 export def get-previous-session-name []: nothing -> oneof<string, nothing> {
-    let previous = run-sql '
-        select name from sessions where attached_at is not null
+    'select name from sessions where attached_at is not null
         order by attached_at desc limit 1 offset 1'
-    | get --optional 0
-
-    if $previous == null {
-        return null
-    }
-
-    $previous.name
+    | run-sql
+    | get --optional 0.name
 }
 
 # Record that a session is attached now.
-export def touch-session [name: string]: nothing -> nothing {
-    run-sql 'update sessions set attached_at = :now where name = :name' --params {
+export def touch-session []: string -> nothing {
+    let name = $in
+    'update sessions set attached_at = :now where name = :name' | run-sql --params {
         now: (get-time)
         name: $name
     } | ignore
 }
 
 # Remove a session from the database.
-export def delete-session [name: string]: nothing -> nothing {
-    run-sql 'delete from sessions where name = :name' --params {name: $name} | ignore
+export def delete-session []: string -> nothing {
+    let name = $in
+    'delete from sessions where name = :name' | run-sql --params {name: $name} | ignore
 }

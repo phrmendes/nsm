@@ -3,14 +3,16 @@ use lib.nu [fail]
 const NAME_CHARS = 'a-zA-Z0-9._-'
 
 # Fail when a session name is empty or has an unsafe character.
-export def check-name [name: string]: nothing -> nothing {
+export def check-name []: string -> nothing {
+    let name = $in
     if $name !~ $'^[($NAME_CHARS)]+$' {
         fail 'A session name may only hold letters, digits, dots, dashes and underscores.'
     }
 }
 
 # Return the basename of the git root of a directory, or of the directory itself.
-export def get-session-name [directory: path]: nothing -> string {
+export def get-session-name []: string -> string {
+    let directory = $in
     let root = if (which git | is-empty) {
         null
     } else {
@@ -27,9 +29,10 @@ export def get-session-name [directory: path]: nothing -> string {
 }
 
 # Return the first of a base name and its numbered variants that no session uses.
-@example 'a free name stays as it is' { get-free-name app } --result app
-@example 'a taken name gets a number' { get-free-name app app app-2 } --result app-3
-export def get-free-name [base: string, ...taken: string]: nothing -> string {
+@example 'a free name stays as it is' { 'app' | get-free-name } --result app
+@example 'a taken name gets a number' { 'app' | get-free-name app app-2 } --result app-3
+export def get-free-name [...taken: string]: string -> string {
+    let base = $in
     mut candidate = $base
     mut suffix = 1
 

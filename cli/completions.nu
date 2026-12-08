@@ -86,8 +86,8 @@ def get-extern-parameters []: record<name: string, parameters: list<record<name:
 }
 
 # Return the Nushell script with one `extern` for each command and short form.
-def get-nushell-script [commands: table<name: string, short: oneof<string, nothing>, parameters: list<record<name: string, kind: string, shape: oneof<string, nothing>, short: oneof<string, nothing>, optional: bool>>>]: nothing -> string {
-    let externs = $commands
+def get-nushell-script []: table<name: string, short: oneof<string, nothing>, parameters: list<record<name: string, kind: string, shape: oneof<string, nothing>, short: oneof<string, nothing>, optional: bool>>> -> string {
+    let externs = $in
     | each {|command|
         let parameters = $command | get-extern-parameters
 
@@ -106,11 +106,12 @@ def get-nushell-script [commands: table<name: string, short: oneof<string, nothi
 }
 
 # Return the script that completes nsm in the shell `bash`, `zsh`, or `nu`.
-export def get-completions [shell: string, commands: table<name: string, short: oneof<string, nothing>, parameters: list<record<name: string, kind: string, shape: oneof<string, nothing>, short: oneof<string, nothing>, optional: bool>>>]: nothing -> string {
+export def get-completions [shell: string]: table<name: string, short: oneof<string, nothing>, parameters: list<record<name: string, kind: string, shape: oneof<string, nothing>, short: oneof<string, nothing>, optional: bool>>> -> string {
+    let commands = $in
     match $shell {
         bash => ($BASH | str replace @COMMANDS@ ($commands | get-command-words))
         zsh => ($ZSH | str replace @COMMANDS@ ($commands | get-command-words))
-        nu => (get-nushell-script $commands)
+        nu => ($commands | get-nushell-script)
         _ => (fail $'Unknown shell ($shell). Use bash, zsh, or nu.')
     }
 }

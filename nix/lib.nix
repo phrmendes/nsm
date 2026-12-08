@@ -17,7 +17,10 @@ in
         let
           binPath =
             with pkgs;
-            lib.makeBinPath ([ util-linuxMinimal ] ++ lib.optional stdenv.hostPlatform.isDarwin coreutils);
+            lib.makeBinPath [
+              util-linuxMinimal
+              coreutils
+            ];
         in
         ''
           #!${pkgs.coreutils}/bin/env -S NU_LIB_DIRS=${root}/cli ${lib.getExe pkgs.nushell} --no-config-file

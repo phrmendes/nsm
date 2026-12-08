@@ -31,8 +31,87 @@ def main []: nothing -> nothing { run-tests $env.CURRENT_FILE }
 
 # Run the macOS probe without any commands on PATH, with a bounded wait.
 def probe-without-path [socket: path]: nothing -> record {
-    let script = 'use cli/server.nu [can-connect]; with-env {PATH: []} { print (can-connect ' + ($socket | to nuon) + ') }'
+    let script = 'use cli/server.nu [can-connect]; with-env {PATH: []} { ' + ($socket | to nuon) + ' | can-connect | print }'
     timeout --kill-after=1 5 nu --no-config-file --commands $script | complete
+}
+
+def "test oversized-socket-paths-fail-without-removing-existing-files" []: nothing -> nothing {
+    let cases = [
+        {
+            name: 'ASCII path'
+            text: (1..150 | each { 'a' } | str join)
+        }
+        {
+            name: 'UTF-8 path'
+            text: (1..60 | each { 'é' } | str join)
+        }
+    ]
+    for case in $cases {
+        in-store {|root|
+            save-session work $root | ignore
+            let socket = $root | path join $'($case.text).sock'
+            set-socket $root work $socket
+            write-text $socket 'keep this file'
+            let result = timeout 10 nu --no-config-file cli/main.nu start work | complete
+
+            assert equal $result.exit_code 1 $case.name
+            assert ($result.stderr | str contains 'socket path') $result.stderr
+            assert ($result.stderr | str contains 'bytes') $result.stderr
+            assert equal (open --raw $socket) 'keep this file' 'validation precedes cleanup'
+            assert (not ($root | path join nsm work.pid | path exists)) 'no launcher starts'
+            assert equal ('work' | get-session).socket $socket 'the stored path stays unchanged'
+        }
+    }
+}
+
+def "test start-preserves-a-non-socket-at-the-socket-path" []: nothing -> nothing {
+    for kind in [file dir symlink dangling] {
+        in-store {|root|
+            let project = $root | path join project
+            make-dir $project
+            save-session work $project | ignore
+            let socket = ('work' | get-session).socket
+            let target = $root | path join target
+            write-text $target 'keep this file'
+            match $kind {
+                file => { write-text $socket 'keep this file' }
+                dir => { make-dir $socket; write-text ($socket | path join child) 'keep this file' }
+                symlink => { ^ln -s $target $socket }
+                dangling => { ^ln -s ($root | path join absent) $socket }
+            }
+
+            finally {|| stop-test-processes $root } {
+                let result = timeout 10 nu --no-config-file cli/main.nu start work | complete
+                assert ($result.exit_code != 0) $'startup refuses ($kind)'
+                assert ($result.stderr | str contains $socket) $result.stderr
+                assert equal ($socket | path type) (if $kind == dangling { 'symlink' } else { $kind }) $'startup preserves ($kind)'
+                assert equal (open --raw $target) 'keep this file' 'startup preserves the target'
+                if $kind == file { assert equal (open --raw $socket) 'keep this file' 'startup preserves the file' }
+                if $kind == dir { assert equal (open --raw ($socket | path join child)) 'keep this file' 'startup preserves directory contents' }
+            }
+        }
+    }
+}
+
+def "test start-replaces-a-stale-socket" []: nothing -> nothing {
+    in-store {|root|
+        let project = $root | path join project
+        make-dir $project
+        save-session work $project | ignore
+        let socket = ('work' | get-session).socket
+
+        finally {|| stop-test-processes $root } {
+            spawn-server $socket
+            let pid = $socket | find-server-pid
+            assert ($pid != null) 'the first server runs'
+            ^kill -s KILL $pid
+            assert (wait-until { not ($socket | is-alive) }) 'the first server stops'
+            assert equal ($socket | path type) socket 'the stale socket remains'
+            let result = timeout 10 nu --no-config-file cli/main.nu start work | complete
+            assert equal $result.exit_code 0 $result.stderr
+            assert ($socket | is-alive) 'the replacement server listens'
+        }
+    }
 }
 
 def "test stalled-probe-forwards-options-and-spaces" []: nothing -> nothing {
@@ -55,7 +134,7 @@ def "test macos-probe-detects-listening-stalled-and-stale-sockets" []: nothing -
 
         finally {|| end-server $socket } {
             spawn-server $socket
-            let pid = find-server-pid $socket
+            let pid = $socket | find-server-pid
             assert ($pid != null) 'the server process exists'
             let live = probe-without-path $socket
             assert equal $live.exit_code 0 $live.stderr
@@ -68,7 +147,7 @@ def "test macos-probe-detects-listening-stalled-and-stale-sockets" []: nothing -
             assert equal ($stalled.stdout | str trim) 'true' 'a stalled server still listens'
 
             ^kill -s KILL $pid
-            assert (wait-until { not (is-alive $socket) }) 'the server stops'
+            assert (wait-until { not ($socket | is-alive) }) 'the server stops'
             assert ($socket | path exists) 'the socket file remains after the forced stop'
             let stale = probe-without-path $socket
             assert equal $stale.exit_code 0 $stale.stderr
@@ -192,8 +271,8 @@ def "test cleanup-stops-every-server-after-a-failure" []: nothing -> nothing {
             ''
         } catch {|err| $err.msg }
         assert equal $failure $primary
-        assert equal (find-server-pid $first) null 'the first server exits'
-        assert equal (find-server-pid $second) null 'the second server exits'
+        assert equal ($first | find-server-pid) null 'the first server exits'
+        assert equal ($second | find-server-pid) null 'the second server exits'
     }
 }
 
@@ -238,7 +317,7 @@ def "test cleanup-reports-shutdown-failure-with-the-primary-error" []: nothing -
         chmod +x ($bin | path join kill)
         finally {|| end-server $socket } {
             spawn-server $socket
-            let pid = find-server-pid $socket
+            let pid = $socket | find-server-pid
             ^kill -s STOP $pid
             let script = 'use tests/cli/fixtures.nu [finally stop-server]; finally {|| stop-server ' + ($socket | to nuon) + ' } { error make {msg: "primary test failure"} }'
             let result = with-env {PATH: ($env.PATH | prepend $bin)} {
@@ -287,18 +366,18 @@ def "test kill-guards-unsaved-changes" []: nothing -> nothing {
         finally {|| stop-server $socket } {
             spawn-server $socket $file
             nvim --headless --server $socket --remote-send '<C-\><C-N>:normal! ix<CR>'
-            assert (wait-until { has-unsaved-changes dirty }) 'the buffer is modified'
+            assert (wait-until { 'dirty' | has-unsaved-changes }) 'the buffer is modified'
 
             let refused = nu --no-config-file cli/main.nu kill dirty | complete
             assert equal $refused.exit_code 3 'kill refuses a dirty session with the unsaved code'
             assert (($refused.stderr =~ 'has unsaved changes')) $refused.stderr
-            assert (is-alive $socket) 'a refused kill keeps the server'
-            assert equal (get-session dirty | get name) dirty 'a refused kill keeps the session'
+            assert ($socket | is-alive) 'a refused kill keeps the server'
+            assert equal ('dirty' | get-session | get name) dirty 'a refused kill keeps the session'
 
             let forced = nu --no-config-file cli/main.nu kill dirty --force | complete
             assert equal $forced.exit_code 0 $forced.stderr
             assert equal ($forced.stdout | str trim) 'Stopped dirty.'
-            assert (not (is-alive $socket)) 'a forced kill stops the server'
+            assert (not ($socket | is-alive)) 'a forced kill stops the server'
         }
 
         finally {|| stop-server $clean_socket } {
@@ -331,7 +410,7 @@ def "test kill-refuses-an-unlisted-modified-buffer" []: nothing -> nothing {
 
             let result = nu --no-config-file cli/main.nu kill unlisted | complete
             assert equal $result.exit_code 3 $result.stderr
-            assert (is-alive $socket) 'the server remains available'
+            assert ($socket | is-alive) 'the server remains available'
         }
     }
 }
@@ -369,7 +448,7 @@ def "test kill-preserves-changes-made-after-the-preflight" []: nothing -> nothin
                 nu --no-config-file cli/main.nu kill late | complete
             }
             assert equal $result.exit_code 3 $result.stderr
-            assert (is-alive $socket) 'the server remains available'
+            assert ($socket | is-alive) 'the server remains available'
             let text = nvim --headless --clean --server $socket --remote-expr 'getline(1)' | complete
             assert equal ($text.stdout | str trim) 'late change'
             assert equal (open --raw $file) '' 'the file remains unchanged'
@@ -384,7 +463,7 @@ def "test start-runs-the-server-in-the-project" []: nothing -> nothing {
         let project = $root | path join project
         make-dir $project
         save-session demo $project
-        let socket = (get-session demo).socket
+        let socket = ('demo' | get-session).socket
 
         finally {|| stop-server $socket } {
             let result = nu --no-config-file cli/main.nu start demo | complete
@@ -410,14 +489,14 @@ def "test force-kill-targets-the-exact-socket" []: nothing -> nothing {
         finally {|| end-server $target; end-server $other } {
             spawn-server $target
             spawn-server $other
-            let pid = find-server-pid $target
+            let pid = $target | find-server-pid
             assert ($pid != null) 'the target process is found'
             ^kill -s STOP $pid
 
             let result = nu --no-config-file cli/main.nu kill target --force | complete
             assert equal $result.exit_code 0 $result.stderr
-            assert (not (is-alive $target)) 'the target server stops'
-            assert (is-alive $other) 'the server with a similar socket remains'
+            assert (not ($target | is-alive)) 'the target server stops'
+            assert ($other | is-alive) 'the server with a similar socket remains'
             let answer = nvim --headless --clean --server $other --remote-expr '1' | complete
             assert equal ($answer.stdout | str trim) '1' 'the other server still answers'
         }
@@ -434,7 +513,7 @@ def "test start-does-not-leak-inherited-files" []: nothing -> nothing {
         let created = mkfifo $fifo | complete
         assert equal $created.exit_code 0 $created.stderr
         save-session demo $project
-        let socket = (get-session demo).socket
+        let socket = ('demo' | get-session).socket
 
         finally {|| stop-server $socket } {
             let script = 'exec 9<"$1"; exec 10<>"$2"; exec nu --no-config-file cli/main.nu start demo'
@@ -444,7 +523,7 @@ def "test start-does-not-leak-inherited-files" []: nothing -> nothing {
             # Wait for the end of the startup, while Neovim still opens and closes files.
             let ready = nvim --headless --clean --server $socket --remote-expr '1' | complete
             assert equal $ready.exit_code 0 $ready.stderr
-            let pid = find-server-pid $socket
+            let pid = $socket | find-server-pid
             let held = if $nu.os-info.name == macos {
                 lsof -p $pid | lines | where { let line = $in; [$leak $fifo] | any {|path| $line | str ends-with $path } }
             } else {
@@ -464,7 +543,7 @@ def "test start-restores-the-session-buffers" []: nothing -> nothing {
         write-text $file 'session content'
         write-text ($root | path join .nsm.nuon) ({restore: {file: Session.vim}} | to nuon)
         save-session demo $project
-        let socket = (get-session demo).socket
+        let socket = ('demo' | get-session).socket
 
         let saved = do {
             cd $project
@@ -484,7 +563,7 @@ def "test start-restores-the-session-buffers" []: nothing -> nothing {
 
 # End a server with a KILL signal, also when it is stalled.
 def end-server [socket: path]: nothing -> nothing {
-    let pid = find-server-pid $socket
+    let pid = $socket | find-server-pid
 
     if $pid != null {
         let signal = ^kill -s KILL $pid | complete
@@ -557,9 +636,9 @@ def "test kill-bounds-a-remote-client-that-ignores-term" []: nothing -> nothing 
                 assert ($state.exit_code != 0 or ($state.stdout | str trim | str starts-with Z)) 'the remote client leaves no child process'
                 if $case.name == query {
                     assert ($result.stderr | str contains 'does not answer') $result.stderr
-                    assert (is-alive $socket) 'the query leaves the server running'
+                    assert ($socket | is-alive) 'the query leaves the server running'
                 } else {
-                    assert (not (is-alive $socket)) 'the forced shutdown stops the server'
+                    assert (not ($socket | is-alive)) 'the forced shutdown stops the server'
                 }
             }
         }
@@ -576,9 +655,9 @@ def "test kill-handles-a-stalled-server" []: nothing -> nothing {
 
         finally {|| end-server $socket } {
             spawn-server $socket
-            let pid = find-server-pid $socket
+            let pid = $socket | find-server-pid
             assert ($pid != null) 'the server process is found by its socket'
-            assert equal (find-server-pid ($root | path join unused.sock)) null 'an unused socket has no process'
+            assert equal (($root | path join unused.sock) | find-server-pid) null 'an unused socket has no process'
 
             ^kill -s STOP $pid
             let started = date now
@@ -587,7 +666,7 @@ def "test kill-handles-a-stalled-server" []: nothing -> nothing {
             assert equal $refused.exit_code 3 'a stalled server is refused with the unsaved code'
             assert ($refused.stderr =~ 'does not answer') $refused.stderr
             assert ((date now) - $started < 6sec) 'the refusal does not wait for long'
-            assert equal (get-session stalled | get name) stalled 'a refused kill keeps the session'
+            assert equal ('stalled' | get-session | get name) stalled 'a refused kill keeps the session'
 
             let forced_started = date now
             let forced = nu --no-config-file cli/main.nu kill stalled --force | complete
@@ -595,7 +674,7 @@ def "test kill-handles-a-stalled-server" []: nothing -> nothing {
             assert equal $forced.exit_code 0 $forced.stderr
             assert ((date now) - $forced_started < 8sec) 'a forced kill ends a stopped server without polling for the signal'
             assert (not ($socket | path exists)) 'a forced kill removes the socket'
-            assert equal (find-server-pid $socket) null 'a forced kill ends the process'
+            assert equal ($socket | find-server-pid) null 'a forced kill ends the process'
             assert equal (list-sessions) [] 'a forced kill forgets the session'
             assert ((date now) - $started < 12sec) 'a forced kill does not hang'
         }
@@ -616,7 +695,7 @@ def "test list-does-not-wait-on-stalled-servers" []: nothing -> nothing {
         finally {|| end-server $first; end-server $second } {
             spawn-server $first
             spawn-server $second
-            let pids = [(find-server-pid $first) (find-server-pid $second)]
+            let pids = [($first | find-server-pid) ($second | find-server-pid)]
             for pid in $pids {
                 ^kill -s STOP $pid
                 assert (wait-until { is-stopped $pid }) 'the server is stalled'
@@ -649,18 +728,18 @@ def "test kill-all-stops-clean-sessions-and-refuses-dirty-ones" []: nothing -> n
             spawn-server $clean_socket
             spawn-server $dirty_socket $file
             nvim --headless --server $dirty_socket --remote-send '<C-\><C-N>:normal! ix<CR>'
-            assert (wait-until { has-unsaved-changes dirty }) 'the buffer is modified'
+            assert (wait-until { 'dirty' | has-unsaved-changes }) 'the buffer is modified'
 
             let refused = nu --no-config-file cli/main.nu kill --all | complete
             assert equal $refused.exit_code 3 'kill --all refuses a dirty session with the unsaved code'
             assert ((($refused.stderr | ansi strip) =~ 'These sessions have unsaved changes: dirty.')) $refused.stderr
-            assert (is-alive $clean_socket) 'a refused kill --all keeps every server'
+            assert ($clean_socket | is-alive) 'a refused kill --all keeps every server'
 
             let forced = nu --no-config-file cli/main.nu kill --all --force | complete
             assert equal $forced.exit_code 0 $forced.stderr
             assert equal ($forced.stdout | lines | sort) ['Stopped clean.' 'Stopped dirty.']
-            assert (not (is-alive $clean_socket)) 'the clean server stops'
-            assert (not (is-alive $dirty_socket)) 'the dirty server stops'
+            assert (not ($clean_socket | is-alive)) 'the clean server stops'
+            assert (not ($dirty_socket | is-alive)) 'the dirty server stops'
             assert equal (list-sessions) [] 'every session is gone'
         }
 

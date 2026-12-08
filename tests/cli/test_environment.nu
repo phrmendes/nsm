@@ -229,9 +229,30 @@ def "test start-refuses-a-failed-pid-file-write" []: nothing -> nothing {
                     assert equal $result.exit_code 1 $case.name
                     assert ($result.stderr | str contains $blocked) $result.stderr
                     assert (not ($log | path exists)) $'($case.name): no loader or Neovim starts'
-                    assert (not (is-alive $socket)) $'($case.name): no server listens'
+                    assert (not ($socket | is-alive)) $'($case.name): no server listens'
                 }
             }
+        }
+    }
+}
+
+def "test failed-loader-reports-the-text-tail-after-large-binary-output" []: nothing -> nothing {
+    in-root {|root|
+        let project = $root | path join project
+        let bin = make-bin $root
+        make-dir $project
+        make-tool-shim ($bin | path join direnv) direnv 'head -c 1048576 /dev/zero; printf "\\377\\n"; i=0; while [ "$i" -lt 12 ]; do printf "\\033[31mdirenv: detail %s\\033[0m\\n" "$i"; i=$((i+1)); done; exit 1'
+        make-background-setsid-shim ($bin | path join setsid)
+        write-text ($project | path join .envrc) ''
+
+        with-shim-env $root $bin {
+            let result = timeout 10 nu --no-config-file cli/main.nu start $project | complete
+            let text = $result.stderr | ansi strip
+            assert equal $result.exit_code 1 $result.stderr
+            assert ($text | str contains 'direnv: detail 11') 'the final diagnostic survives earlier binary output'
+            assert ($text | str contains 'direnv: detail 2') 'the final ten lines appear'
+            assert (not ($text | str contains 'direnv: detail 0')) 'earlier output does not appear'
+            assert (($result.stderr | str length) < 2000) 'the diagnostic stays bounded'
         }
     }
 }
@@ -303,7 +324,7 @@ def "test start-gives-up-after-the-configured-timeout" []: nothing -> nothing {
             with-env {RELEASE: $release} {
                 finally {||
                     write-text $release ''
-                    assert (wait-until --attempts 1000 { is-alive $socket }) 'the released loader finishes before cleanup'
+                    assert (wait-until --attempts 1000 { $socket | is-alive }) 'the released loader finishes before cleanup'
                 } {
                     let result = nu --no-config-file cli/main.nu start $project | complete
                     assert equal $result.exit_code 1 'the start fails'
@@ -331,7 +352,7 @@ def "test start-timeout-counts-slow-probes" []: nothing -> nothing {
         make-tool-shim ($bin | path join direnv) direnv 'exit 0'
 
         let source = open --raw $server
-        let probe = '        if (is-alive $session.socket) or not (is-starting $session.socket) {'
+        let probe = '        if ($session.socket | is-alive) or not ($session.socket | is-starting) {'
         assert ($source | str contains $probe) 'the startup probe exists'
         let slow_probe = [
             '        ((open --raw $env.TEST_CLOCK | into int) + 350) | into string | save --force $env.TEST_CLOCK'
@@ -411,7 +432,7 @@ def "test kill-waits-for-a-starting-session" []: nothing -> nothing {
             with-env {RELEASE: $release, XDG_CONFIG_HOME: $root} {
                 create-store
                 save-session work $project | ignore
-                let socket = (get-session work).socket
+                let socket = ('work' | get-session).socket
                 observe-locks $root
                 finally {|| finish-commands $release $first $second } {
                     start-command $first nu '--no-config-file' cli/main.nu start work
@@ -426,7 +447,7 @@ def "test kill-waits-for-a-starting-session" []: nothing -> nothing {
                     assert equal $started.exit_code 0 $started.stderr
                     assert equal $stopped.exit_code 0 $stopped.stderr
                     assert (not $stopped_early) 'the kill waits until startup finishes'
-                    assert (not (is-alive $socket)) 'the server does not remain after the kill'
+                    assert (not ($socket | is-alive)) 'the server does not remain after the kill'
                 }
             }
         }

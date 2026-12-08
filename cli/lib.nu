@@ -4,7 +4,8 @@
 export const EXIT_UNSAVED = 3
 
 # Return the exit code that a caught error carries, or 1.
-def get-exit-code [err: record]: nothing -> int {
+def get-exit-code []: record -> int {
+    let err = $in
     let code = $err.details?.code?
 
     if $code == null or not ($code =~ '^nsm::exit::[0-9]+$') {
@@ -41,12 +42,13 @@ export def report-error [body: closure]: nothing -> nothing {
         do $body
     } catch {|err|
         print --stderr $"(ansi red)[E](ansi reset) ($err.msg)"
-        exit (get-exit-code $err)
+        exit ($err | get-exit-code)
     }
 }
 
 # Remove a file or a directory when it exists.
-export def remove-path [path: path]: nothing -> nothing {
+export def remove-path []: string -> nothing {
+    let path = $in
     try {
         rm --force --recursive $path
     } catch {|err|
@@ -69,21 +71,4 @@ export def get-display-path []: string -> string {
     }
 
     $path
-}
-
-# Return a path relative to its longest project root, or its display path.
-@example 'a path under a root loses the root' { get-project-path /p/neovim/nsm /p } --result neovim/nsm
-export def get-project-path [path: string, ...roots: string]: nothing -> string {
-    let target = $path | path expand
-    let matches = $roots
-    | each {|root| $root | path expand }
-    | where ($target | str starts-with $"($it)/")
-    | sort-by {|root| $root | str length }
-    | reverse
-
-    if ($matches | is-empty) {
-        return ($path | get-display-path)
-    }
-
-    $target | str substring (($matches | first | str length) + 1)..
 }

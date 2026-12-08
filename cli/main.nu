@@ -6,6 +6,7 @@ use server.nu [
     connect-session
     create-and-connect
     get-dirty-sessions
+    get-status-check
     has-unsaved-changes
     is-alive
     start-session
@@ -50,19 +51,20 @@ def kill-all [force: bool]: nothing -> nothing {
     }
 
     for session in $sessions {
-        stop-session $session.name --force=$force
+        $session.name | stop-session --force=$force
     }
 }
 
 # Stop one session, and refuse it with unsaved changes unless `force` is set.
-def kill-one [target: string, force: bool]: nothing -> nothing {
-    let session = get-session $target
+def kill-one [force: bool]: string -> nothing {
+    let target = $in
+    let session = $target | get-session
 
-    if not $force and (is-alive $session.socket) and (has-unsaved-changes $target) {
+    if not $force and ($session.socket | is-alive) and ($target | has-unsaved-changes) {
         fail $'The session ($target) has unsaved changes. Save them, or run `nsm kill --force ($target)`.' --code $EXIT_UNSAVED
     }
 
-    stop-session $target --force=$force
+    $target | stop-session --force=$force
 }
 
 # Return the `main` commands of this file with their short forms and parameters.
@@ -103,14 +105,11 @@ def "main switch" [
     --scope: string = '' # Only pick sessions under this directory
 ]: nothing -> nothing {
     run-command {
-        let current = $env.NSM_SESSION?
-        let chosen = if $current == null {
+        if $env.NSM_SESSION? == null {
             pick-candidate --scope $scope
         } else {
-            pick-candidate --exclude $current --scope $scope
-        }
-
-        connect-session $chosen
+            pick-candidate --exclude $env.NSM_SESSION --scope $scope
+        } | connect-session
     }
 }
 
@@ -126,13 +125,13 @@ def "main last" [
         }
 
         if not $print {
-            connect-session $previous
+            $previous | connect-session
             return
         }
 
-        let session = start-session $previous
+        let session = $previous | start-session
 
-        touch-session $session.name
+        $session.name | touch-session
         print $session.socket
     }
 }
@@ -145,7 +144,7 @@ def "main attach" [
     --scope: string = '' # Only pick sessions under this directory
 ]: nothing -> nothing {
     run-command {
-        connect-session ($target | default {|| pick-candidate --scope $scope })
+        $target | default {|| pick-candidate --scope $scope } | connect-session
     }
 }
 
@@ -155,7 +154,7 @@ def "main new" [
     path?: path # The directory of the project, the current directory by default
 ]: nothing -> nothing {
     run-command {
-        check-name $name
+        $name | check-name
 
         let directory = $path | default $env.PWD | path expand
 
@@ -175,10 +174,11 @@ def "main list" [
     --json # Print the sessions as JSON
 ]: nothing -> nothing {
     run-command {
-        let sessions = list-sessions
-        | insert active {|session| is-alive $session.socket }
-
-        print ($sessions | format-sessions --json=$json)
+        let check = get-status-check
+        list-sessions
+        | insert active {|session| do $check $session.socket }
+        | format-sessions --json=$json
+        | print
     }
 }
 
@@ -189,9 +189,8 @@ def "main pick" [
 ]: nothing -> nothing {
     run-command {
         let exclude = $env.NSM_SESSION? | default {|| '' }
-        let rows = list-candidates --exclude $exclude --sessions=$sessions --scope $scope
-
-        $rows | to json
+        list-candidates --exclude $exclude --sessions=$sessions --scope $scope
+        | to json
     }
 }
 
@@ -202,9 +201,9 @@ def "main start" [
     target: string # A session name or a directory
 ]: nothing -> nothing {
     run-command {
-        let session = start-session $target
+        let session = $target | start-session
 
-        touch-session $session.name
+        $session.name | touch-session
         print $session.socket
     }
 }
@@ -229,7 +228,7 @@ def "main kill" [
         let target = $name | default {|| pick-candidate --sessions --scope $scope }
 
         if $target != null {
-            kill-one $target $force
+            $target | kill-one $force
         }
     }
 }
@@ -237,9 +236,7 @@ def "main kill" [
 # Print the session names, one per line.
 def "main names" []: nothing -> nothing {
     run-command {
-        for name in (list-session-names) {
-            print $name
-        }
+        list-session-names | to text | print --no-newline
     }
 }
 
@@ -250,7 +247,7 @@ def "main completions" [
     shell: string # The shell to complete for
 ]: nothing -> nothing {
     report-error {
-        print (get-completions $shell (get-commands))
+        get-commands | get-completions $shell | print
     }
 }
 
