@@ -191,7 +191,7 @@
 --- Requirements ~
 --- *nsm-requirements*
 ---
---- - Linux on x86_64 or macOS 15+ (Apple Silicon or Intel), and Neovim 0.12+
+--- - Linux on x86_64 or macOS 15+ (Apple Silicon or Intel), and Neovim 0.13+
 --- - `nsm` on `PATH`: the Nix package and the release file bundle Nushell,
 ---   `setsid`, and `timeout`
 --- - `bash` on `PATH` to start the server
@@ -287,12 +287,13 @@ local function select_row(items, on_choice, opts, request)
     return utils.notify(message, vim.log.levels.WARN)
   end
 
-  vim.ui.select(items, {
-    prompt = "nsm> ",
-    format_item = function(item) return item.label end,
-  }, function(item)
-    if item and is_current(request) then on_choice(item) end
+  local item = vim.async.await(function(callback)
+    vim.ui.select(items, {
+      prompt = "nsm> ",
+      format_item = function(value) return value.label end,
+    }, callback)
   end)
+  if item and is_current(request) then on_choice(item) end
 end
 
 --- Select a session or directory.
@@ -313,14 +314,14 @@ local function pick(opts, on_choice, request)
       return
     end
 
-    local invalid = vim.iter(items):any(
-      function(item)
-        return type(item) ~= "table"
-          or type(item.label) ~= "string"
-          or (item.name ~= nil and type(item.name) ~= "string")
-          or ((not item.name or item.name == "") and (type(item.path) ~= "string" or item.path == ""))
-      end
-    )
+    ---@param item table|string|number|boolean|userdata
+    local function invalid_item(item)
+      return type(item) ~= "table"
+        or type(item.label) ~= "string"
+        or (item.name ~= nil and type(item.name) ~= "string")
+        or ((not item.name or item.name == "") and (type(item.path) ~= "string" or item.path == ""))
+    end
+    local invalid = vim.iter(items):any(invalid_item)
     if invalid then
       utils.notify("nsm returned invalid picker data", vim.log.levels.ERROR)
       return
@@ -344,13 +345,23 @@ local function run_and_connect(command, request)
   local visible = false
   local pending = {} ---@type string[]
 
-  vim.defer_fn(function()
-    if done or not is_current(request) then return end
+  vim.async
+    .run(
+      ---@return nil
+      function()
+        vim.async.sleep(100)
+        if done or not is_current(request) then return nil end
 
-    visible = true
-    vim.iter(pending):each(function(line) utils.notify(line) end)
-    pending = {}
-  end, 100)
+        visible = true
+        ---@param line string
+        local function notify_line(line) utils.notify(line) end
+        vim.iter(pending):each(notify_line)
+        pending = {}
+        return nil
+      end
+    )
+    :detach()
+    :raise_on_error()
 
   utils.run(command, function(socket)
     done = true
@@ -414,9 +425,8 @@ function nsm.kill()
         return
       end
 
-      vim.ui.select({ "Force stop", "Cancel" }, { prompt = utils.get_message(command, result) }, function(choice)
-        if choice == "Force stop" then utils.run({ "nsm", "kill", "--force", target }, utils.notify) end
-      end)
+      local choice = vim.async.await(function(callback) vim.ui.select({ "Force stop", "Cancel" }, { prompt = utils.get_message(command, result) }, callback) end)
+      if choice == "Force stop" then utils.run({ "nsm", "kill", "--force", target }, utils.notify) end
     end)
   end)
 end
@@ -425,11 +435,27 @@ end
 ---
 function nsm.new()
   local request = begin_request()
-  vim.ui.input({ prompt = "nsm directory> ", default = vim.fn.getcwd(), completion = "dir" }, function(input)
-    if not is_current(request) or not input or input == "" then return end
+  vim.async
+    .run(
+      ---@return nil
+      function()
+        local input = nil ---@type string|nil
+        vim.async.await(
+          ---@param done fun(success: boolean)
+          function(done)
+            vim.ui.input({ prompt = "nsm directory> ", default = vim.fn.getcwd(), completion = "dir" }, function(value)
+              input = value
+              done(true)
+            end)
+          end
+        )
+        if not is_current(request) or not input or input == "" then return nil end
 
-    start_and_connect(vim.fs.normalize(vim.fs.abspath(input)), request)
-  end)
+        start_and_connect(vim.fs.normalize(vim.fs.abspath(input)), request)
+        return nil
+      end
+    )
+    :raise_on_error()
 end
 
 --- Switch the current UI to the session that you opened before the current one.
@@ -468,7 +494,9 @@ end
 ---@param arglead string Prefix typed for the subcommand.
 ---@return string[] names Subcommands that match the prefix.
 function nsm.complete(arglead)
-  return vim.iter(subcommands):filter(function(name) return vim.startswith(name, arglead) end):totable()
+  ---@param name string
+  local function matches(name) return vim.startswith(name, arglead) end
+  return vim.iter(subcommands):filter(matches):totable()
 end
 
 --- Set the key and the scope of the plugin.
@@ -479,6 +507,7 @@ end
 ---@param opts nsm.Config|nil Configuration options, or nil to keep current settings.
 ---@return string|nil error Mapping error, or nil on success.
 function nsm.setup(opts)
+  if vim.fn.has("nvim-0.13") == 0 then return "Neovim 0.13 or newer is required" end
   opts = opts or {}
 
   if opts.scope ~= nil then scope = opts.scope end
@@ -491,7 +520,9 @@ function nsm.setup(opts)
     local mappings
     ok, mappings = pcall(vim.api.nvim_get_keymap, "n")
     if not ok then return tostring(mappings) end
-    local previous = vim.iter(mappings):find(function(mapping) return mapping.lhsraw == mapped end)
+    ---@param mapping vim.api.keyset.get_keymap
+    local function matches(mapping) return mapping.lhsraw == mapped end
+    local previous = vim.iter(mappings):find(matches)
     if previous and previous.rhs == "<Plug>(nsm-switch)" and previous.desc == "Switch session" then
       ok, err = pcall(vim.keymap.del, "n", previous.lhs)
       if not ok then return tostring(err) end

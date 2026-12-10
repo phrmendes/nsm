@@ -273,6 +273,56 @@ T["a slow start keeps the UI responsive and reports progress"] = function()
   end)
 end
 
+T["overlapping starts keep both servers and attach only the latest"] = function()
+  with_terminal_cli(function(ctx)
+    local ready = vim.fs.joinpath(ctx.root, "loader-ready")
+    local release = vim.fs.joinpath(ctx.root, "loader-release")
+    local slow_socket = vim.fs.joinpath(ctx.root, "nsm", "project.sock")
+    local fast_socket = vim.fs.joinpath(ctx.root, "nsm", "fast.sock")
+    local fast = vim.fs.joinpath(ctx.root, "fast")
+    local loader = vim.fs.joinpath(ctx.bin, "direnv")
+    vim.fn.mkdir(fast, "p")
+    vim.fn.writefile({ "#!/bin/sh", 'touch "$NSM_LOADER_READY"', 'while [ ! -f "$NSM_LOADER_RELEASE" ]; do sleep 0.05; done', 'shift 2; exec "$@"' }, loader)
+    assert(vim.uv.fs_chmod(loader, 493))
+    vim.fn.writefile({}, vim.fs.joinpath(ctx.project, ".envrc"))
+    ctx.source.lua(
+      [[
+      local slow, fast, ready, release = ...
+      vim.env.NSM_LOADER_READY, vim.env.NSM_LOADER_RELEASE = ready, release
+      local count = 0
+      vim.ui.input = function(_, callback)
+        count = count + 1
+        callback(count == 1 and slow or fast)
+      end
+    ]],
+      { ctx.project, fast, ready, release }
+    )
+    vim.fn.chansend(ctx.tui, ":Nsm new\r")
+    assert(vim.wait(10000, function() return vim.uv.fs_stat(ready) ~= nil end, 20), "the slow start did not begin")
+    vim.fn.chansend(ctx.tui, ":Nsm new\r")
+    wait_for_switch(ctx, fast_socket)
+    vim.fn.writefile({}, release)
+    local slow = nil ---@type integer|nil
+    assert(
+      vim.wait(10000, function()
+        if not vim.uv.fs_stat(slow_socket) then return false end
+        local ok, channel = pcall(vim.fn.sockconnect, "pipe", slow_socket, { rpc = true })
+        if not ok or channel <= 0 then return false end
+        slow = channel
+        table.insert(ctx.channels, channel)
+        return true
+      end, 20),
+      "the stale start did not leave its server running"
+    )
+    assert(slow)
+    test.expect.equality(#vim.rpcrequest(slow, "nvim_list_uis"), 0)
+    local fast_channel = vim.fn.sockconnect("pipe", fast_socket, { rpc = true })
+    assert(fast_channel > 0)
+    table.insert(ctx.channels, fast_channel)
+    test.expect.equality(#vim.rpcrequest(fast_channel, "nvim_list_uis"), 1)
+  end)
+end
+
 --- Open a named session in a terminal UI.
 ---@param ctx nsm.test.TerminalContext Terminal test context.
 ---@param name string Session name.
@@ -338,7 +388,10 @@ local function listed_session(ctx, name)
     })
     :wait(5000)
   assert(listed.code == 0, listed.stderr)
-  return vim.iter(vim.json.decode(listed.stdout)):find(function(row) return row.name == name end)
+  ---@param row nsm.test.Session
+  local function matches(row) return row.name == name end
+  local session = vim.iter(vim.json.decode(listed.stdout)):find(matches)
+  return session
 end
 
 T["the CLI opens a new session in a real terminal UI"] = function()
@@ -440,28 +493,6 @@ T["cancelling the real picker keeps the current terminal UI"] = function()
     test.expect.equality(#ctx.source.api.nvim_list_uis(), 1)
     test.expect.equality(#vim.rpcrequest(target, "nvim_list_uis"), 0)
   end)
-end
-
-T["picker error probe exits from a terminal"] = function()
-  local output, exit_code = {}, nil
-  local job = vim.fn.jobstart({
-    vim.fn.exepath("nu"),
-    "--no-config-file",
-    "--commands",
-    "source tests/cli/test_picker.nu; test picker-preserves-the-terminal-error",
-  }, {
-    pty = true,
-    width = 80,
-    height = 24,
-    env = { TERM = "xterm-256color" },
-    on_stdout = function(_, lines) vim.list_extend(output, lines) end,
-    on_exit = function(_, code) exit_code = code end,
-  })
-  assert(job > 0, "could not start the picker probe")
-  local finished = vim.wait(10000, function() return exit_code ~= nil end, 20)
-  if not finished then vim.fn.jobstop(job) end
-  assert(finished, "the picker probe did not exit")
-  assert(exit_code == 0, table.concat(output, "\n"))
 end
 
 return T

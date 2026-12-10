@@ -17,7 +17,7 @@ let last = git describe --tags --abbrev=0 | complete
 if $last.exit_code == 0 {
     let product = git diff --name-only $'($last.stdout | str trim)..HEAD'
     | lines
-    | where ($PRODUCT | any {|prefix| $it | str starts-with $prefix })
+    | where {|path| $path == 'pkg.json' or ($PRODUCT | any {|prefix| $path | str starts-with $prefix }) }
 
     if ($product | is-empty) {
         $'name=(char nl)' | save --append $env.GITHUB_OUTPUT

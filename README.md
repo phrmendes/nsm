@@ -18,11 +18,13 @@ curl -fsSL https://github.com/phrmendes/nsm/releases/latest/download/install.sh 
 
 The installer checks the checksum. It checks the release signature when `ssh-keygen` is available.
 
-Install the Neovim plugin with [vim.pack](https://neovim.io/doc/user/usr_05.html#vim.pack) on Neovim 0.12 or newer:
+Install the Neovim plugin with [vim.pack](https://neovim.io/doc/user/usr_05.html#vim.pack) on Neovim 0.13 or newer:
 
 ```lua
 vim.pack.add({ "https://github.com/phrmendes/nsm" })
 ```
+
+Neovim 0.13 reads the `pkg.json` manifest. `vim.pack` does not install dependencies automatically.
 
 To install the release CLI when `vim.pack` installs or updates the plugin, register this hook before `vim.pack.add`:
 

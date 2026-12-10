@@ -1,0 +1,11 @@
+{
+  "name": "nsm",
+  "description": "Manage Neovim server sessions.",
+  "engines": {
+    "nvim": ">=0.13.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/phrmendes/nsm"
+  }
+}

@@ -5,11 +5,15 @@ local mappings = {
   { name = "new", desc = "Start session for a directory" },
 }
 
-vim.iter(mappings):each(function(mapping)
+--- Register a session mapping.
+---@param mapping {name: "switch"|"last"|"kill"|"new", desc: string}
+local function register_mapping(mapping)
   vim.keymap.set("n", "<Plug>(nsm-" .. mapping.name .. ")", function() require("nsm")[mapping.name]() end, {
     desc = mapping.desc,
   })
-end)
+end
+
+vim.iter(mappings):each(register_mapping)
 
 vim.api.nvim_create_user_command("Nsm", function(opts) require("nsm").command(opts.args) end, {
   desc = "Switch the current session",

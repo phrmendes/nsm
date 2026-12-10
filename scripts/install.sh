@@ -95,7 +95,7 @@ case ":$PATH:" in
 *) note "$INSTALL_DIR is not on PATH. Add it to your shell profile." ;;
 esac
 
-command -v nvim >/dev/null 2>&1 || note 'Neovim is not on PATH. Install Neovim 0.12 or newer.'
+command -v nvim >/dev/null 2>&1 || note 'Neovim is not on PATH. Install Neovim 0.13 or newer.'
 
 command -v git >/dev/null 2>&1 || note 'git is not on PATH. Sessions take the directory name, not the repository name.'
 

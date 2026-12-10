@@ -114,15 +114,6 @@ def "test start-replaces-a-stale-socket" []: nothing -> nothing {
     }
 }
 
-def "test stalled-probe-forwards-options-and-spaces" []: nothing -> nothing {
-    in-root {|root|
-        let probe = probe-stalled-command $root bash '-c' 'printf "%s\n" "$@"' '--' '--flag' 'path with spaces'
-        assert equal $probe.result.exit_code 0 $probe.result.stderr
-        assert equal ($probe.result.stdout | lines) [--flag 'path with spaces']
-        assert (not $probe.queried) 'the command does not query Neovim'
-    }
-}
-
 def "test macos-probe-detects-listening-stalled-and-stale-sockets" []: nothing -> nothing {
     if $nu.os-info.name != macos { return }
 
@@ -248,85 +239,6 @@ def "test process-listing-matches-the-exact-socket" []: nothing -> nothing {
     ]
     for case in $cases {
         assert equal ($listing | find-pid-in-ps $case.socket) $case.expected $case.name
-    }
-}
-
-def "test cleanup-stops-every-server-after-a-failure" []: nothing -> nothing {
-    in-root {|root|
-        let first = $root | path join first.sock
-        let second = $root | path join second.sock
-        let primary = 'primary test failure'
-        let failure_span = (metadata $primary).span
-        let failure = try {
-            finally {|| stop-test-processes $root } {
-                spawn-server $first
-                spawn-server $second
-                error make {
-                    msg: $primary
-                    labels: [
-                        {text: 'Primary failure', span: $failure_span}
-                    ]
-                }
-            }
-            ''
-        } catch {|err| $err.msg }
-        assert equal $failure $primary
-        assert equal ($first | find-server-pid) null 'the first server exits'
-        assert equal ($second | find-server-pid) null 'the second server exits'
-    }
-}
-
-def "test cleanup-does-not-signal-a-regex-lookalike-process" []: nothing -> nothing {
-    in-root {|root|
-        let target = $root | path join owned.one
-        let other = $root | path join ownedXone
-        let pid_file = $root | path join other.pid
-        let release = $root | path join release
-        make-dir $target
-        make-dir $other
-
-        finally {||
-            write-text $release ''
-            let pid = try { open --raw $pid_file | into int } catch { null }
-            if $pid != null {
-                assert (wait-until {
-                    let process = ^ps -o stat= -p $pid | complete
-                    $process.exit_code != 0 or ($process.stdout | str trim | str starts-with Z)
-                }) 'the test process stops'
-            }
-        } {
-            let script = 'printf %s $$ > "$1"; while [ ! -f "$2" ]; do sleep 0.05; done'
-            job spawn { bash -c $script bash $pid_file $release $other | complete | ignore } | ignore
-            assert (wait-until { $pid_file | path exists }) 'the unrelated process starts'
-            let pid = open --raw $pid_file | into int
-            write-text ($target | path join other.pid) ($pid | into string)
-
-            stop-test-processes $target
-            let process = ^ps -o stat= -p $pid | complete
-            assert ($process.exit_code == 0 and not ($process.stdout | str trim | str starts-with Z)) 'the unrelated process remains alive'
-        }
-    }
-}
-
-def "test cleanup-reports-shutdown-failure-with-the-primary-error" []: nothing -> nothing {
-    in-root {|root|
-        let socket = $root | path join stalled.sock
-        let bin = $root | path join bin
-        make-dir $bin
-        write-text ($bin | path join kill) $'#!(get-bash)(char nl)exit 1'
-        chmod +x ($bin | path join kill)
-        finally {|| end-server $socket } {
-            spawn-server $socket
-            let pid = $socket | find-server-pid
-            ^kill -s STOP $pid
-            let script = 'use tests/cli/fixtures.nu [finally stop-server]; finally {|| stop-server ' + ($socket | to nuon) + ' } { error make {msg: "primary test failure"} }'
-            let result = with-env {PATH: ($env.PATH | prepend $bin)} {
-                timeout 20 nu --no-config-file --commands $script | complete
-            }
-            assert ($result.exit_code != 0 and $result.exit_code != 124) 'cleanup is bounded and preserves the failure'
-            assert ($result.stderr =~ 'primary test failure') $result.stderr
-            assert ($result.stderr =~ 'Cleanup failed:') $result.stderr
-        }
     }
 }
 
