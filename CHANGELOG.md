@@ -1,3 +1,9 @@
+## v1.4.0 (2026-12-13)
+
+### Features
+
+- migrate to Neovim 0.13 ([867febe](https://github.com/phrmendes/nsm/commit/867febe93a2938725f89834ddce7626b188401e4))
+
 ## v1.3.5 (2026-12-08)
 
 ### Fixes
