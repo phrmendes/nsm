@@ -4,6 +4,10 @@
 
 Requires Neovim 0.13+ and a UI that supports Neovim's `connect` event. Otherwise, `:connect` detaches the UI.
 
+## Demo
+
+[Watch the demo](demo.mp4)
+
 ## Installation
 
 Install the CLI with Nix:
