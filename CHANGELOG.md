@@ -1,3 +1,19 @@
+## v2.0.0 (2026-12-14)
+
+### Features
+
+- **plugin**: delegate switching to native connect ([7e87109](https://github.com/phrmendes/nsm/commit/7e871091f1de42cffd577d28ed808242568e37b6))
+- **cli**: record attachments by socket ([1b61d93](https://github.com/phrmendes/nsm/commit/1b61d93b7d639e475756f358373e9780eed163a2))
+- **cli**: advertise sessions to native connect ([1f724b5](https://github.com/phrmendes/nsm/commit/1f724b53f380e17803ae393586b7fbb4ed46dd83))
+
+### Refactoring
+
+- **bundler**: rename and simplify the Go component ([bb50052](https://github.com/phrmendes/nsm/commit/bb500526fa93fdf7e8626ddebf8c9f6bd3b1a7d4))
+
+### BREAKING CHANGE
+
+- Replace :Nsm, switch(), connect(), new(), kill(), last(), and Plug mappings with native :connect and CLI commands. Remove setup.scope and plugin scope filtering. ([7e87109](https://github.com/phrmendes/nsm/commit/7e871091f1de42cffd577d28ed808242568e37b6))
+
 ## v1.4.0 (2026-12-13)
 
 ### Features
