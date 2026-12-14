@@ -12,8 +12,6 @@ import (
 
 var bundleID = "dev"
 
-var tools = []string{"setsid", "timeout"}
-
 // launch unpacks the bundle when its folder is missing, and replaces this process with Nushell.
 func launch(data []byte, id string, args []string) error {
 	if len(data) == 0 {
@@ -34,7 +32,7 @@ func launch(data []byte, id string, args []string) error {
 	dir := filepath.Join(root, id)
 	nu := filepath.Join(dir, "bin", "nu")
 
-	if err := ensureSafeFolder(root); err != nil {
+	if err := ensureSafeRoot(root, os.Getuid()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 
@@ -59,15 +57,6 @@ func launch(data []byte, id string, args []string) error {
 	return err
 }
 
-// ensureSafeFolder checks the cache folder when it exists. The unpack step creates it otherwise.
-func ensureSafeFolder(root string) error {
-	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-
-	return ensureSafeRoot(root, os.Getuid())
-}
-
 // withPath puts a folder first on PATH.
 func withPath(env []string, folder string) []string {
 	path := folder
@@ -90,7 +79,7 @@ func withPath(env []string, folder string) []string {
 
 // linkTools makes bin/<tool> a link to the executable, and repairs a link that points elsewhere.
 func linkTools(dir, exe string) error {
-	for _, name := range tools {
+	for _, name := range []string{"setsid", "timeout"} {
 		link := filepath.Join(dir, "bin", name)
 
 		if current, err := os.Readlink(link); err == nil && current == exe {

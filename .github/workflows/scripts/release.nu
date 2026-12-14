@@ -5,7 +5,7 @@ const PRODUCT = [
     cli/
     lua/
     plugin/
-    launcher/
+    bundler/
     nix/
     flake.nix
     flake.lock

@@ -27,10 +27,10 @@
             neovim = neovim-nightly.packages.${system}.default;
             root = self;
           };
-          launchers = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+          bundlers = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
             pkgs.lib.mapAttrs' (name: package: pkgs.lib.nameValuePair "nsm-${name}" package) (
               removeAttrs
-                (pkgs.callPackage ./nix/launcher.nix {
+                (pkgs.callPackage ./nix/bundler.nix {
                   root = self;
                   inherit versions;
                 })
@@ -47,7 +47,7 @@
             nsm = outputs.packages.nsm;
             nsm-nvim = outputs.packages.neovimPlugin;
           }
-          // launchers;
+          // bundlers;
 
           apps.default = {
             type = "app";

@@ -10,8 +10,8 @@ def main []: nothing -> nothing {
     print '🧪 Running the Lua tests...'
     nvim --headless --noplugin -u ($root | path join scripts/init.lua) -c 'lua MiniTest.run()' -c qa!
 
-    print '🧪 Testing the Go launcher...'
-    cd ($root | path join launcher)
+    print '🧪 Testing the Go bundler...'
+    cd ($root | path join bundler)
     go test ./...
     go vet ./...
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -74,7 +75,7 @@ func extract(bundle io.Reader, folder string) error {
 		case tar.TypeDir:
 			err = os.MkdirAll(path, 0o755)
 		case tar.TypeReg:
-			err = writeFile(path, reader, readOnly(header.FileInfo().Mode().Perm()))
+			err = writeFile(path, reader, header.FileInfo().Mode().Perm()&^0o222)
 		default:
 			err = fmt.Errorf("the archive has the unsupported entry %q", header.Name)
 		}
@@ -82,11 +83,6 @@ func extract(bundle io.Reader, folder string) error {
 			return err
 		}
 	}
-}
-
-// readOnly removes the write bits from a file mode, and keeps the execute bits.
-func readOnly(mode os.FileMode) os.FileMode {
-	return mode &^ 0o222
 }
 
 // ensureSafeRoot refuses a cache folder that another user owns, that others can write to, or that is a link.
@@ -104,7 +100,7 @@ func ensureSafeRoot(root string, uid int) error {
 		return fmt.Errorf("%s can be written by other users. Run chmod go-w on it", root)
 	}
 
-	if owner, ok := ownerOf(info); ok && owner != uid {
+	if status, ok := info.Sys().(*syscall.Stat_t); ok && int(status.Uid) != uid {
 		return fmt.Errorf("%s belongs to another user", root)
 	}
 

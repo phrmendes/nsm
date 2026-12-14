@@ -67,7 +67,7 @@ let
       '';
     };
 
-  mkLauncher =
+  mkBundler =
     name: target:
     let
       bundle = mkBundle name target;
@@ -76,7 +76,7 @@ let
       binary = buildGoModule {
         pname = "nsm-${name}";
         inherit version;
-        src = root + "/launcher";
+        src = root + "/bundler";
         vendorHash = null;
         buildFlags = [ "-trimpath" ];
         doCheck = name == "linux-x86_64" && stdenvNoCC.hostPlatform.system == "x86_64-linux";
@@ -104,12 +104,12 @@ let
       };
     in
     runCommand "nsm-${name}" { meta.platforms = lib.platforms.all; } ''
-      magic=$(od -An -N4 -tx1 ${binary}/bin/launcher | tr -d ' \n')
+      magic=$(od -An -N4 -tx1 ${binary}/bin/bundler | tr -d ' \n')
       if [ "$magic" != "${target.magic}" ]; then
         echo "The file for ${name} starts with $magic, and not with ${target.magic}." >&2
         exit 1
       fi
-      install -m755 ${binary}/bin/launcher $out
+      install -m755 ${binary}/bin/bundler $out
     '';
 in
-lib.mapAttrs mkLauncher targets
+lib.mapAttrs mkBundler targets
