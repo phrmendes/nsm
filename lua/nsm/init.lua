@@ -1,7 +1,7 @@
 --- *nsm.nvim*
 ---
---- Keep one detached Neovim server per project. The picker switches the current
---- UI to a session with `:connect`, so the terminal keeps its window.
+--- Keep one detached Neovim server per project. The CLI manages sessions.
+--- Native `:connect` switches the current UI between running servers.
 --- The UI must support the connect event. Otherwise `:connect` detaches it.
 ---
 --- Installation ~
@@ -28,7 +28,10 @@
 --- >lua
 ---   vim.api.nvim_create_autocmd('PackChanged', {
 ---     callback = function(event)
----       if event.data.spec.name ~= 'nsm' or event.data.kind == 'delete' then return end
+---       if event.data.spec.name ~= 'nsm' or event.data.kind == 'delete' then
+---         return
+---       end
+---
 ---       vim.system({ 'sh', vim.fs.joinpath(event.data.path, 'scripts', 'install.sh') })
 ---     end,
 ---   })
@@ -37,42 +40,82 @@
 --- Neovim commands ~
 --- *nsm-commands*
 ---
---- - `:Nsm`: pick a session and switch to it.
---- - `:Nsm last`: switch to the previous session.
---- - `:Nsm new`: start a session for a directory.
---- - `:Nsm kill`: stop a chosen session.
+--- - :connect switches the current UI to a running server.
+--- - :detach leaves the server running.
 ---
---- The plugin also sets `<Plug>(nsm-switch)`, `<Plug>(nsm-last)`,
---- `<Plug>(nsm-kill)`, and `<Plug>(nsm-new)`. The command `:detach` keeps the
---- server running.
+--- Native discovery ~
+--- *nsm-discovery*
 ---
---- The pickers use `vim.ui.select`, so the picker plugin that you installed
---- shows the rows. The list opens after `nsm pick` ends. The picker command has
---- a 10-second timeout. Environment startup uses the CLI's `start.timeout` instead.
+--- Start sessions with the CLI before opening :connect. Native discovery is
+--- global to the current user and runtime directory. It includes ordinary Neovim
+--- servers, not only nsm sessions. It ignores plugin scope and NSM_SCOPE.
 ---
---- Only the latest switch request may open a picker or connect. `:Nsm`,
---- `:Nsm new`, `:Nsm last`, and direct `connect()` calls supersede older requests.
---- Cancelling the newer input does not revive an older request. Servers that
---- older requests start keep running, but those requests cannot connect or notify.
+--- Unresponsive servers, including stopped processes, do not appear. Use nsm list
+--- to inspect stored sessions, including servers that listen but do not answer.
+--- Native :connect uses vim.ui.select and sorts by Neovim activity, not CLI history.
 ---
---- A start that takes more than 100 ms shows the CLI's progress notices, for
---- example `Still loading the environment of <session>…` every 5 seconds.
---- Fast starts stay quiet. A failed start reports its complete stderr once as
---- an error, rather than also streaming diagnostic lines as progress.
+--- A managed server publishes an additional nvim.<session> socket through
+--- serverstart(). Long runtime paths can require a hashed session label.
+--- The stored primary socket does not change. Native :restart recreates the alias.
+--- Discovery follows Neovim's socket-name convention without private API patches.
+---
+--- Existing servers require a CLI stop/start to acquire the new startup arguments.
+--- Native :restart alone cannot add them. Save changes before stopping a session:
+--- >sh
+---   nsm kill work
+---   nsm new work ~/Projects/work
+--- <
+---
+--- Attachment history ~
+--- *nsm-history*
+---
+--- CLI operations and managed UI attachments update attached_at. The plugin
+--- captures the time at UIEnter and records it asynchronously. It records
+--- already-attached UIs when it initializes. Repeated setup does not duplicate
+--- hooks or writes. Older events cannot overwrite newer attachment times.
+--- A history failure warns without preventing switching. Recording never creates
+--- a session. Native discovery probes do not change attachment history.
+--- Use nsm last to open the previous attachment. Native ordering is separate.
+---
+--- The plugin makes managed UI channels detachable, so switching preserves the
+--- old server. It leaves ordinary editors and remote tunnel addresses unchanged.
 ---
 --- Setup ~
 --- *nsm-setup*
 ---
 --- >lua
----   local err = require("nsm").setup({ keymap = "<leader>w", scope = "~/Projects" })
----   if err then return end
---- <
---- Setup returns an error on failure.
+---   local err = require("nsm").setup({ keymap = "<leader>w" })
 ---
---- - `keymap`: the key that runs `<Plug>(nsm-switch)`. There is no key by
----   default. Use `false` to remove the key.
---- - `scope`: only list rows under this directory. The variable `NSM_SCOPE`
----   does the same.
+---   if err then
+---     return
+---   end
+--- <
+--- Lifecycle hooks initialize automatically. Setup only configures an optional
+--- switching key and returns an error if the mapping fails.
+---
+--- - keymap: the key that runs :connect. There is no key by default.
+---   Use false to remove the plugin's key. Setup preserves keys that you replace.
+---
+--- Alternatively, map the native command yourself:
+--- >lua
+---   vim.keymap.set("n", "<leader>w", "<Cmd>connect<CR>")
+--- <
+---
+--- Migration ~
+--- *nsm-migration*
+---
+--- The plugin no longer defines commands or Plug mappings. Remove setup.scope.
+--- NSM_SCOPE now affects only CLI pickers, which retain scope filtering.
+---
+--- - Replace :Nsm, switch(), and <Plug>(nsm-switch) with native :connect.
+--- - Replace :Nsm new, new(), and <Plug>(nsm-new) with nsm new or nsm start.
+--- - Replace :Nsm kill, kill(), and <Plug>(nsm-kill) with nsm kill.
+--- - Replace :Nsm last, last(), and <Plug>(nsm-last) with CLI nsm last.
+--- - Replace connect(address) with native :connect {address}.
+--- - Remove calls to command() and complete().
+---
+--- The remaining Lua API consists of setup() and current().
+---
 ---
 --- Statusline ~
 --- *nsm-statusline*
@@ -96,6 +139,8 @@
 --- - `nsm list`: print the sessions and their status. Use `--json` for scripts.
 --- - `nsm pick`: print the picker rows as JSON.
 --- - `nsm kill [name]`: stop a session, or every session with `--all`.
+--- - `nsm touch <socket> <timestamp>`: record an attachment in Unix nanoseconds
+---   for an existing canonical socket. Older events have no effect.
 --- - `nsm names`: print the session names, one per line.
 --- - `nsm completions <shell>`: print the completion script of `bash`, `zsh`, or
 ---   `nu`. See |nsm-completion|.
@@ -186,7 +231,7 @@
 --- *nsm-remote*
 ---
 --- Neovim 0.13 adds SSH support to `:connect`. On a remote host, install
---- `nsm` with `git`, then run `:Nsm` inside the remote session.
+--- `nsm` with `git`, then use native `:connect` inside the remote session.
 ---
 --- Requirements ~
 --- *nsm-requirements*
@@ -219,297 +264,122 @@
 --- This check preserves existing files and does not rename stored socket paths.
 ---
 ---@tag nsm
----@tag :Nsm
----@tag :Nsm-kill
----@tag :Nsm-new
----@tag :Nsm-last
----@tag <Plug>(nsm-switch)
----@tag <Plug>(nsm-last)
----@tag <Plug>(nsm-kill)
----@tag <Plug>(nsm-new)
 
 ---@class nsm.Config
----@field keymap string|false|nil Key that runs `<Plug>(nsm-switch)`. There is no key by default. Use false to remove it.
----@field scope string|nil Only list rows under this directory.
+---@field keymap string|false|nil Key that runs :connect. There is no key by default. Use false to remove it.
 
 local nsm = {}
-local mapped = nil ---@type string|nil
-local scope = nil ---@type string|nil
-local latest_request = 0
-
--- Each subcommand is also a function of the plugin.
-local subcommands = { "kill", "last", "new" } ---@type string[]
-
 local utils = require("nsm.utils")
 
-local UNSAVED = 3
-local PICK_TIMEOUT = 10000
+local mapped = nil ---@type string|nil
+local initialized = false
+local attached = {} ---@type table<integer, boolean>
 
---- Invalidate older switch requests and return the new request identifier.
----@return integer request Latest switch request.
+--- Preserve a managed UI and record its attachment time without blocking it.
+---@param channel integer Attached UI channel.
 ---@private
-local function begin_request()
-  latest_request = latest_request + 1
-  return latest_request
-end
+local function attach_ui(channel)
+  local name = vim.env.NSM_SESSION
+  local alias = vim.g.nsm_socket
+  local socket = vim.v.servername
 
---- Check whether a switch request is still current. Other operations have no request.
----@param request integer|nil Switch request identifier, or nil for another operation.
----@return boolean current Whether callbacks may still act.
----@private
-local function is_current(request)
-  return request == nil or request == latest_request
-end
-
---- Return the name of the row, or its path when it has no session.
----
----@param item table Selected session or directory row.
----@return string target Session name or directory path.
----@private
-local function get_target(item)
-  if item.name and item.name ~= "" then
-    return item.name
+  if
+    attached[channel]
+    or not name
+    or name == ""
+    or type(alias) ~= "string"
+    or alias == socket
+    or not vim.list_contains(vim.fn.serverlist(), alias)
+  then
+    return
   end
 
-  return item.path
-end
+  local seconds, micros = vim.uv.gettimeofday()
+  local timestamp = string.format("%d%06d000", seconds, micros)
 
----@private
----@class nsm.PickOptions
----@field sessions boolean|nil Only list sessions.
+  local config = { detach = true } ---@type vim.api.keyset.chan_set
 
---- Ask `vim.ui.select` for a row.
----
----@param items table[] Picker rows to select from.
----@param on_choice fun(item: table) Receives the selected row.
----@param opts nsm.PickOptions Options that control empty-list messages.
----@param request integer|nil Switch request identifier, or nil for another operation.
----@private
-local function select_row(items, on_choice, opts, request)
-  if #items == 0 then
-    local message = opts.sessions and "There are no sessions."
-      or "There is nothing to pick. Start a session with `nsm new <name>`."
-    return utils.notify(message, vim.log.levels.WARN)
+  if vim.api.nvim_get_chan_info(channel).addr == alias then
+    config.addr = socket
   end
 
-  local item = vim.async.await(function(callback)
-    vim.ui.select(items, {
-      prompt = "nsm> ",
-      format_item = function(value)
-        return value.label
-      end,
-    }, callback)
-  end)
-  if item and is_current(request) then
-    on_choice(item)
-  end
-end
-
---- Select a session or directory.
----@param opts nsm.PickOptions Options that control which rows are listed.
----@param on_choice fun(item: table) Receives the selected row.
----@param request integer|nil Switch request identifier, or nil for another operation.
----@private
-local function pick(opts, on_choice, request)
-  local command = { "nsm", "pick" }
-  if opts.sessions then
-    table.insert(command, "--sessions")
-  end
-  if scope and scope ~= "" then
-    vim.list_extend(command, { "--scope", scope })
-  end
-
-  utils.run(command, function(output)
-    if not is_current(request) then
-      return
-    end
-    local ok, items = pcall(vim.json.decode, output, { luanil = { object = true } })
-    if not ok or not vim.islist(items) then
-      utils.notify("nsm returned invalid picker data", vim.log.levels.ERROR)
-      return
-    end
-
-    ---@param item table|string|number|boolean|userdata
-    local function invalid_item(item)
-      return type(item) ~= "table"
-        or type(item.label) ~= "string"
-        or (item.name ~= nil and type(item.name) ~= "string")
-        or ((not item.name or item.name == "") and (type(item.path) ~= "string" or item.path == ""))
-    end
-    local invalid = vim.iter(items):any(invalid_item)
-    if invalid then
-      utils.notify("nsm returned invalid picker data", vim.log.levels.ERROR)
-      return
-    end
-
-    select_row(items, on_choice, opts, request)
-  end, function(result)
-    if not is_current(request) then
-      return
-    end
-    local message = result.code == 124 and "nsm picker timed out after 10 seconds."
-      or utils.get_message(command, result)
-    utils.notify(message, vim.log.levels.ERROR)
-  end, nil, PICK_TIMEOUT)
-end
-
---- Show CLI progress after 100 ms, and reserve diagnostics for one final error.
----
----@param command string[] Command and arguments that return a server socket.
----@param request integer Latest switch request identifier.
----@private
-local function run_and_connect(command, request)
-  local done = false
-  local visible = false
-  local pending = {} ---@type string[]
+  vim.api.nvim_chan_set(channel, config)
+  attached[channel] = true
 
   vim.async
     .run(
       ---@return nil
       function()
-        vim.async.sleep(100)
-        if done or not is_current(request) then
-          return nil
+        local completed = nil ---@type vim.SystemCompleted|nil
+
+        local ok, err = vim.async.pawait(
+          ---@param done fun(success: boolean)
+          function(done)
+            vim.system({ "nsm", "touch", socket, timestamp }, { text = true, timeout = 2000 }, function(result)
+              completed = result
+
+              done(true)
+            end)
+          end
+        )
+
+        vim.async.sleep(0)
+
+        if not ok then
+          utils.notify("Cannot record attachment: " .. tostring(err), vim.log.levels.WARN)
+        else
+          local result = assert(completed)
+
+          if result.code ~= 0 then
+            local message = vim.trim(result.stderr or "")
+
+            utils.notify(
+              "Cannot record attachment: " .. (message ~= "" and message or "nsm touch failed"),
+              vim.log.levels.WARN
+            )
+          end
         end
 
-        visible = true
-        ---@param line string
-        local function notify_line(line)
-          utils.notify(line)
-        end
-        vim.iter(pending):each(notify_line)
-        pending = {}
         return nil
       end
     )
     :detach()
     :raise_on_error()
-
-  utils.run(command, function(socket)
-    done = true
-    if is_current(request) and socket and socket ~= "" then
-      nsm.connect(socket)
-    end
-  end, function(result)
-    done = true
-    if is_current(request) then
-      utils.notify(utils.get_message(command, result), vim.log.levels.ERROR)
-    end
-  end, function(line)
-    if done or not is_current(request) then
-      return
-    end
-    if
-      not (
-        vim.startswith(line, "Starting ")
-        or vim.startswith(line, "Loading the environment of ")
-        or vim.startswith(line, "Still loading the environment of ")
-      )
-    then
-      return
-    end
-    if visible then
-      utils.notify(line)
-      return
-    end
-
-    table.insert(pending, line)
-  end)
 end
 
---- Start a session and connect to it.
----@param target string Session name or directory path.
----@param request integer Latest switch request identifier.
+--- Register UI lifecycle hooks once and include already-attached UIs.
 ---@private
-local function start_and_connect(target, request)
-  run_and_connect({ "nsm", "start", target }, request)
-end
-
---- Attach the current UI to the Neovim server at `address`.
----
----@param address string Server socket address.
----@return string|nil error Connection error, or nil on success.
-function nsm.connect(address)
-  begin_request()
-  local ok, err = pcall(function()
-    vim.cmd({ cmd = "connect", args = { address } })
-  end)
-  if not ok then
-    err = tostring(err)
-    utils.notify(err, vim.log.levels.ERROR)
-    return err
+local function init_lifecycle()
+  if initialized then
+    return
   end
-end
 
---- Pick a session, start its server when it does not run, and attach the current UI to it
---- with `:connect`.
----
-function nsm.switch()
-  local request = begin_request()
-  pick({}, function(item)
-    start_and_connect(get_target(item), request)
-  end, request)
-end
+  initialized = true
 
---- Pick a session and stop it.
----
---- `nsm kill` refuses a session with unsaved buffers, and a server that does not
---- answer. The plugin then offers a force stop.
----
-function nsm.kill()
-  pick({ sessions = true }, function(item)
-    local target = get_target(item)
-    local command = { "nsm", "kill", target }
+  local group = vim.api.nvim_create_augroup("nsm", { clear = true })
 
-    utils.run(command, utils.notify, function(result)
-      if result.code ~= UNSAVED then
-        utils.notify(utils.get_message(command, result), vim.log.levels.ERROR)
-        return
-      end
+  vim.api.nvim_create_autocmd("UIEnter", {
+    group = group,
+    callback = function()
+      attach_ui(vim.v.event.chan)
+    end,
+  })
 
-      local choice = vim.async.await(function(callback)
-        vim.ui.select({ "Force stop", "Cancel" }, { prompt = utils.get_message(command, result) }, callback)
-      end)
-      if choice == "Force stop" then
-        utils.run({ "nsm", "kill", "--force", target }, utils.notify)
-      end
-    end)
-  end)
-end
+  vim.api.nvim_create_autocmd("UILeave", {
+    group = group,
+    callback = function()
+      local channel = vim.v.event.chan ---@type integer
 
---- Ask for a directory, then start a session for it and attach the current UI.
----
-function nsm.new()
-  local request = begin_request()
-  vim.async
-    .run(
-      ---@return nil
-      function()
-        local input = nil ---@type string|nil
-        vim.async.await(
-          ---@param done fun(success: boolean)
-          function(done)
-            vim.ui.input({ prompt = "nsm directory> ", default = vim.fn.getcwd(), completion = "dir" }, function(value)
-              input = value
-              done(true)
-            end)
-          end
-        )
-        if not is_current(request) or not input or input == "" then
-          return nil
-        end
+      attached[channel] = nil
+    end,
+  })
 
-        start_and_connect(vim.fs.normalize(vim.fs.abspath(input)), request)
-        return nil
-      end
-    )
-    :raise_on_error()
-end
-
---- Switch the current UI to the session that you opened before the current one.
----
-function nsm.last()
-  run_and_connect({ "nsm", "last", "--print" }, begin_request())
+  vim.iter(vim.api.nvim_list_uis()):each(
+    ---@param ui {chan: integer}
+    function(ui)
+      attach_ui(ui.chan)
+    end
+  )
 end
 
 --- Return the name of the session that runs this Neovim, or nil.
@@ -520,38 +390,11 @@ end
 ---@return string|nil name Current session name, or nil outside a session.
 function nsm.current()
   local name = vim.env.NSM_SESSION ---@type string|nil
+
   return name and name ~= "" and name or nil
 end
 
---- Run a `:Nsm` subcommand by name, or switch when the name is empty.
----
----@param name string Subcommand name, or an empty string to switch.
-function nsm.command(name)
-  if name == "" then
-    nsm.switch()
-    return
-  end
-  if vim.list_contains(subcommands, name) then
-    nsm[name]()
-    return
-  end
-
-  utils.notify("Unknown subcommand: " .. name, vim.log.levels.ERROR)
-end
-
---- Return the subcommands of `:Nsm` that start with what you typed.
----
----@param arglead string Prefix typed for the subcommand.
----@return string[] names Subcommands that match the prefix.
-function nsm.complete(arglead)
-  ---@param name string
-  local function matches(name)
-    return vim.startswith(name, arglead)
-  end
-  return vim.iter(subcommands):filter(matches):totable()
-end
-
---- Set the key and the scope of the plugin.
+--- Initialize UI lifecycle hooks and set the optional switching key.
 ---
 --- Leave the defaults alone when `opts` is missing. Pass `keymap = false` to
 --- remove the key of the plugin. A key that you own stays.
@@ -562,48 +405,61 @@ function nsm.setup(opts)
   if vim.fn.has("nvim-0.13") == 0 then
     return "Neovim 0.13 or newer is required"
   end
+
   opts = opts or {}
 
-  if opts.scope ~= nil then
-    scope = opts.scope
-  end
+  init_lifecycle()
 
   local keymap = opts.keymap
+
   if keymap == nil then
     return
   end
 
   local ok, err = false, nil ---@type boolean, string|nil
+
   if mapped then
     local mappings
+
     ok, mappings = pcall(vim.api.nvim_get_keymap, "n")
+
     if not ok then
       return tostring(mappings)
     end
+
     ---@param mapping vim.api.keyset.get_keymap
     local function matches(mapping)
       return mapping.lhsraw == mapped
     end
+
     local previous = vim.iter(mappings):find(matches)
-    if previous and previous.rhs == "<Plug>(nsm-switch)" and previous.desc == "Switch session" then
+
+    if previous and previous.rhs == "<Cmd>connect<CR>" and previous.desc == "Switch session" then
       ok, err = pcall(vim.keymap.del, "n", previous.lhs)
+
       if not ok then
         return tostring(err)
       end
     end
+
     mapped = nil
   end
 
   if keymap then
     local lhs
+
     ok, lhs = pcall(vim.api.nvim_replace_termcodes, keymap, true, true, true)
+
     if not ok then
       return tostring(lhs)
     end
-    ok, err = pcall(vim.keymap.set, "n", keymap, "<Plug>(nsm-switch)", { desc = "Switch session" })
+
+    ok, err = pcall(vim.keymap.set, "n", keymap, "<Cmd>connect<CR>", { desc = "Switch session" })
+
     if not ok then
       return tostring(err)
     end
+
     mapped = lhs
   end
 end

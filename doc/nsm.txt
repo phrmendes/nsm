@@ -1,16 +1,8 @@
                                                                            *nsm*
-                                                                          *:Nsm*
-                                                                     *:Nsm-kill*
-                                                                      *:Nsm-new*
-                                                                     *:Nsm-last*
-                                                            *<Plug>(nsm-switch)*
-                                                              *<Plug>(nsm-last)*
-                                                              *<Plug>(nsm-kill)*
-                                                               *<Plug>(nsm-new)*
 *nsm.nvim*
 
-Keep one detached Neovim server per project. The picker switches the current
-UI to a session with `:connect`, so the terminal keeps its window.
+Keep one detached Neovim server per project. The CLI manages sessions.
+Native `:connect` switches the current UI between running servers.
 The UI must support the connect event. Otherwise `:connect` detaches it.
 
 Installation ~
@@ -37,7 +29,10 @@ the plugin. Register this autocmd before `vim.pack.add`:
 >lua
   vim.api.nvim_create_autocmd('PackChanged', {
     callback = function(event)
-      if event.data.spec.name ~= 'nsm' or event.data.kind == 'delete' then return end
+      if event.data.spec.name ~= 'nsm' or event.data.kind == 'delete' then
+        return
+      end
+
       vim.system({ 'sh', vim.fs.joinpath(event.data.path, 'scripts', 'install.sh') })
     end,
   })
@@ -46,42 +41,82 @@ the plugin. Register this autocmd before `vim.pack.add`:
 Neovim commands ~
 *nsm-commands*
 
-- `:Nsm`: pick a session and switch to it.
-- `:Nsm last`: switch to the previous session.
-- `:Nsm new`: start a session for a directory.
-- `:Nsm kill`: stop a chosen session.
+- :connect switches the current UI to a running server.
+- :detach leaves the server running.
 
-The plugin also sets `<Plug>(nsm-switch)`, `<Plug>(nsm-last)`,
-`<Plug>(nsm-kill)`, and `<Plug>(nsm-new)`. The command `:detach` keeps the
-server running.
+Native discovery ~
+*nsm-discovery*
 
-The pickers use `vim.ui.select`, so the picker plugin that you installed
-shows the rows. The list opens after `nsm pick` ends. The picker command has
-a 10-second timeout. Environment startup uses the CLI's `start.timeout` instead.
+Start sessions with the CLI before opening :connect. Native discovery is
+global to the current user and runtime directory. It includes ordinary Neovim
+servers, not only nsm sessions. It ignores plugin scope and NSM_SCOPE.
 
-Only the latest switch request may open a picker or connect. `:Nsm`,
-`:Nsm new`, `:Nsm last`, and direct `connect()` calls supersede older requests.
-Cancelling the newer input does not revive an older request. Servers that
-older requests start keep running, but those requests cannot connect or notify.
+Unresponsive servers, including stopped processes, do not appear. Use nsm list
+to inspect stored sessions, including servers that listen but do not answer.
+Native :connect uses vim.ui.select and sorts by Neovim activity, not CLI history.
 
-A start that takes more than 100 ms shows the CLI's progress notices, for
-example `Still loading the environment of <session>…` every 5 seconds.
-Fast starts stay quiet. A failed start reports its complete stderr once as
-an error, rather than also streaming diagnostic lines as progress.
+A managed server publishes an additional nvim.<session> socket through
+serverstart(). Long runtime paths can require a hashed session label.
+The stored primary socket does not change. Native :restart recreates the alias.
+Discovery follows Neovim's socket-name convention without private API patches.
+
+Existing servers require a CLI stop/start to acquire the new startup arguments.
+Native :restart alone cannot add them. Save changes before stopping a session:
+>sh
+  nsm kill work
+  nsm new work ~/Projects/work
+<
+
+Attachment history ~
+*nsm-history*
+
+CLI operations and managed UI attachments update attached_at. The plugin
+captures the time at UIEnter and records it asynchronously. It records
+already-attached UIs when it initializes. Repeated setup does not duplicate
+hooks or writes. Older events cannot overwrite newer attachment times.
+A history failure warns without preventing switching. Recording never creates
+a session. Native discovery probes do not change attachment history.
+Use nsm last to open the previous attachment. Native ordering is separate.
+
+The plugin makes managed UI channels detachable, so switching preserves the
+old server. It leaves ordinary editors and remote tunnel addresses unchanged.
 
 Setup ~
 *nsm-setup*
 
 >lua
-  local err = require("nsm").setup({ keymap = "<leader>w", scope = "~/Projects" })
-  if err then return end
-<
-Setup returns an error on failure.
+  local err = require("nsm").setup({ keymap = "<leader>w" })
 
-- `keymap`: the key that runs `<Plug>(nsm-switch)`. There is no key by
-  default. Use `false` to remove the key.
-- `scope`: only list rows under this directory. The variable `NSM_SCOPE`
-  does the same.
+  if err then
+    return
+  end
+<
+Lifecycle hooks initialize automatically. Setup only configures an optional
+switching key and returns an error if the mapping fails.
+
+- keymap: the key that runs :connect. There is no key by default.
+  Use false to remove the plugin's key. Setup preserves keys that you replace.
+
+Alternatively, map the native command yourself:
+>lua
+  vim.keymap.set("n", "<leader>w", "<Cmd>connect<CR>")
+<
+
+Migration ~
+*nsm-migration*
+
+The plugin no longer defines commands or Plug mappings. Remove setup.scope.
+NSM_SCOPE now affects only CLI pickers, which retain scope filtering.
+
+- Replace :Nsm, switch(), and <Plug>(nsm-switch) with native :connect.
+- Replace :Nsm new, new(), and <Plug>(nsm-new) with nsm new or nsm start.
+- Replace :Nsm kill, kill(), and <Plug>(nsm-kill) with nsm kill.
+- Replace :Nsm last, last(), and <Plug>(nsm-last) with CLI nsm last.
+- Replace connect(address) with native :connect {address}.
+- Remove calls to command() and complete().
+
+The remaining Lua API consists of setup() and current().
+
 
 Statusline ~
 *nsm-statusline*
@@ -105,6 +140,8 @@ Terminal commands ~
 - `nsm list`: print the sessions and their status. Use `--json` for scripts.
 - `nsm pick`: print the picker rows as JSON.
 - `nsm kill [name]`: stop a session, or every session with `--all`.
+- `nsm touch <socket> <timestamp>`: record an attachment in Unix nanoseconds
+  for an existing canonical socket. Older events have no effect.
 - `nsm names`: print the session names, one per line.
 - `nsm completions <shell>`: print the completion script of `bash`, `zsh`, or
   `nu`. See |nsm-completion|.
@@ -195,7 +232,7 @@ Remote use ~
 *nsm-remote*
 
 Neovim 0.13 adds SSH support to `:connect`. On a remote host, install
-`nsm` with `git`, then run `:Nsm` inside the remote session.
+`nsm` with `git`, then use native `:connect` inside the remote session.
 
 Requirements ~
 *nsm-requirements*
@@ -231,42 +268,7 @@ This check preserves existing files and does not rename stored socket paths.
 Class ~
 {nsm.Config}
 Fields ~
-{keymap} `(string|false|nil)` Key that runs `<Plug>(nsm-switch)`. There is no key by default. Use false to remove it.
-{scope} `(string|nil)` Only list rows under this directory.
-
-------------------------------------------------------------------------------
-                                                                 *nsm.connect()*
-                            `nsm.connect`({address})
-Attach the current UI to the Neovim server at `address`.
-
-Parameters ~
-{address} `(string)` Server socket address.
-Return ~
-`(string|nil)` error Connection error, or nil on success.
-
-------------------------------------------------------------------------------
-                                                                  *nsm.switch()*
-                                 `nsm.switch`()
-Pick a session, start its server when it does not run, and attach the current UI to it
-with `:connect`.
-
-------------------------------------------------------------------------------
-                                                                    *nsm.kill()*
-                                  `nsm.kill`()
-Pick a session and stop it.
-
-`nsm kill` refuses a session with unsaved buffers, and a server that does not
-answer. The plugin then offers a force stop.
-
-------------------------------------------------------------------------------
-                                                                     *nsm.new()*
-                                  `nsm.new`()
-Ask for a directory, then start a session for it and attach the current UI.
-
-------------------------------------------------------------------------------
-                                                                    *nsm.last()*
-                                  `nsm.last`()
-Switch the current UI to the session that you opened before the current one.
+{keymap} `(string|false|nil)` Key that runs :connect. There is no key by default. Use false to remove it.
 
 ------------------------------------------------------------------------------
                                                                  *nsm.current()*
@@ -280,27 +282,9 @@ Return ~
 `(string|nil)` name Current session name, or nil outside a session.
 
 ------------------------------------------------------------------------------
-                                                                 *nsm.command()*
-                             `nsm.command`({name})
-Run a `:Nsm` subcommand by name, or switch when the name is empty.
-
-Parameters ~
-{name} `(string)` Subcommand name, or an empty string to switch.
-
-------------------------------------------------------------------------------
-                                                                *nsm.complete()*
-                           `nsm.complete`({arglead})
-Return the subcommands of `:Nsm` that start with what you typed.
-
-Parameters ~
-{arglead} `(string)` Prefix typed for the subcommand.
-Return ~
-`(string[])` names Subcommands that match the prefix.
-
-------------------------------------------------------------------------------
                                                                    *nsm.setup()*
                               `nsm.setup`({opts})
-Set the key and the scope of the plugin.
+Initialize UI lifecycle hooks and set the optional switching key.
 
 Leave the defaults alone when `opts` is missing. Pass `keymap = false` to
 remove the key of the plugin. A key that you own stays.

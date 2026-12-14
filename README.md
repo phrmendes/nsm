@@ -52,7 +52,7 @@ The UI must support Neovim's connect event. Otherwise `:connect` detaches it.
 require("nsm").setup({ keymap = "<leader>w" })
 ```
 
-Run `:Nsm` to select a session. Run `:checkhealth nsm` to check the installation.
+Use native `:connect` to select a running server. The plugin initializes automatically. Run `:checkhealth nsm` to check the installation.
 
 For configuration, session commands, and remote use, see [`:help nsm`](doc/nsm.txt).
 
