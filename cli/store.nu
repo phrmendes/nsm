@@ -184,10 +184,20 @@ export def get-previous-session-name []: nothing -> oneof<string, nothing> {
     | get --optional 0.name
 }
 
+# Record a newer attachment for an existing canonical socket.
+export def touch-socket [timestamp: int]: string -> nothing {
+    let socket = $in
+    'update sessions set attached_at = :timestamp where socket = :socket
+        and (attached_at is null or attached_at < :timestamp)'
+    | run-sql --params {timestamp: $timestamp, socket: $socket}
+    | ignore
+}
+
 # Record that a session is attached now.
 export def touch-session []: string -> nothing {
     let name = $in
-    'update sessions set attached_at = :now where name = :name' | run-sql --params {
+    'update sessions set attached_at = :now where name = :name
+        and (attached_at is null or attached_at < :now)' | run-sql --params {
         now: (get-time)
         name: $name
     } | ignore

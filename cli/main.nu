@@ -20,6 +20,7 @@ use store.nu [
     list-session-names
     list-sessions
     touch-session
+    touch-socket
 ]
 use version.nu [VERSION]
 
@@ -110,6 +111,13 @@ def "main switch" [
         } else {
             pick-candidate --exclude $env.NSM_SESSION --scope $scope
         } | connect-session
+    }
+}
+
+# Record an attachment time in Unix nanoseconds for an existing canonical socket.
+def "main touch" [socket: string, timestamp: int]: nothing -> nothing {
+    run-command {
+        $socket | touch-socket $timestamp
     }
 }
 

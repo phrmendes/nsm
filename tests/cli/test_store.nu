@@ -35,6 +35,38 @@ def run-names-concurrently []: nothing -> list<record> {
     ]
 }
 
+def "test touch-records-only-newer-attachments-for-existing-sockets" []: nothing -> nothing {
+    in-store {|root|
+        save-session old $root | ignore
+        save-session current $root | ignore
+        let old = ('old' | get-session).socket
+        let current = ('current' | get-session).socket
+        let db = $root | path join nsm sessions.db
+
+        for event in [
+            {socket: $old, time: 10}
+            {socket: $current, time: 30}
+            {socket: $old, time: 20}
+            {socket: $current, time: 15}
+            {socket: ($root | path join unknown.sock), time: 40}
+            {socket: "' OR 1=1 --", time: 50}
+        ] {
+            let result = nu --no-config-file cli/main.nu touch $event.socket $event.time | complete
+            assert equal $result.exit_code 0 $result.stderr
+            assert equal $result.stdout '' 'recording is silent'
+        }
+        let times = query-store $db 'select name, attached_at from sessions order by name'
+        assert equal $times [[name attached_at]; [current 30] [old 20]] 'delayed events preserve event order'
+        let previous = query-store $db 'select name from sessions order by attached_at desc limit 1 offset 1'
+        assert equal ($previous | get name) [old] 'last retains the previous session'
+
+        query-store $db 'delete from sessions where name = :name' --params {name: old} | ignore
+        let late = nu --no-config-file cli/main.nu touch $old 50 | complete
+        assert equal $late.exit_code 0 $late.stderr
+        assert equal ((query-store $db 'select name from sessions').name) [current] 'a late event cannot recreate a deleted session'
+    }
+}
+
 def "test start-accepts-session-names-and-directories" []: nothing -> nothing {
     in-store {|root|
         let known_path = $root | path join known
@@ -110,12 +142,10 @@ def "test last-skips-unattached-sessions" []: nothing -> nothing {
             let db = $root | path join nsm sessions.db
 
             for session in $case.attached {
-                save-session $session.name $root
+                let stored = save-session $session.name $root
                 if $session.time != null {
-                    query-store $db 'update sessions set attached_at = :time where name = :name' --params {
-                        time: $session.time
-                        name: $session.name
-                    } | ignore
+                    let touched = nu --no-config-file cli/main.nu touch $stored.socket $session.time | complete
+                    assert equal $touched.exit_code 0 $touched.stderr
                 }
             }
 
