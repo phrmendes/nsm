@@ -18,9 +18,9 @@ export def make-dir [path: path]: nothing -> nothing {
     }
 }
 
-# Run a closure in a temporary directory, and remove the directory also on failure.
+# Run a closure in a short temporary directory, and remove it also on failure.
 export def in-root [body: closure]: nothing -> nothing {
-    let root = mktemp --directory | path expand
+    let root = mktemp --directory --tmpdir-path /tmp nsm-test.XXXXXX | path expand
 
     try {
         do $body $root

@@ -243,31 +243,45 @@ def "test process-listing-matches-the-exact-socket" []: nothing -> nothing {
 }
 
 def "test start-publishes-a-bounded-native-socket-and-preserves-its-primary" []: nothing -> nothing {
-    for name in [
-        work
-        ('a' | fill --width 50 --character a)
-    ] {
+    let cases = [
+        [label, name, shortened];
+        ['short session name', work, false]
+        ['long session name', ('a' | fill --width 50 --character a), true]
+    ]
+    let limit = if $nu.os-info.name == macos { 103 } else { 107 }
+    let alias_budget = 30
+
+    for case in $cases {
         in-store {|root|
-            let run = $root | path join runtime ('r' | fill --width 20 --character r)
+            let prefix = $root | path join runtime
+            # Reserve separators before the padding and the alias.
+            let padding = $limit - $alias_budget - ($prefix | encode utf-8 | bytes length) - 2
+            assert ($padding > 0) $'($case.label): the runtime parent must leave room for aliases'
+            let run = $prefix | path join ('r' | fill --width $padding --character r)
             make-dir $run
             with-env {XDG_RUNTIME_DIR: $run} {
-                save-session $name $root | ignore
-                let socket = ($name | get-session).socket
+                save-session $case.name $root | ignore
+                let socket = ($case.name | get-session).socket
+                assert (($socket | encode utf-8 | bytes length) <= $limit) $'($case.label): the canonical socket must fit'
+                let full_alias = $run | path join $'nvim.($case.name)'
+                assert equal (($full_alias | encode utf-8 | bytes length) > $limit) $case.shortened $'($case.label): the fixture must exercise the expected alias length'
+
                 finally {|| stop-server $socket } {
-                    let started = nu --no-config-file cli/main.nu start $name | complete
+                    let started = nu --no-config-file cli/main.nu start $case.name | complete
                     assert equal $started.exit_code 0 $started.stderr
-                    let answer = nvim --headless --clean --server $socket --remote-expr 'json_encode({"primary": v:servername, "alias": get(g:, "nsm_socket", ""), "sockets": serverlist()})' | complete
+                    let answer = nvim --headless --clean --server $socket --remote-expr 'json_encode({"primary": v:servername, "alias": get(g:, "nsm_socket", ""), "sockets": serverlist(), "run": stdpath("run"), "messages": execute("messages")})' | complete
                     assert equal $answer.exit_code 0 $answer.stderr
                     let info = $answer.stdout | from json
                     assert equal $info.primary $socket 'the stored address remains primary'
-                    assert ($info.alias | is-not-empty) 'a native discovery alias exists'
+                    assert ($info.alias | is-not-empty) $'($case.label): no discovery alias in ($info.run)(char nl)($info.messages)'
                     assert ($info.alias in $info.sockets) 'the same server owns the alias'
-                    assert ($info.alias | path basename | str starts-with 'nvim.') 'native discovery recognizes the alias'
-                    let limit = if $nu.os-info.name == macos { 103 } else { 107 }
+                    let alias_name = $info.alias | path basename
+                    assert ($alias_name | str starts-with 'nvim.') 'native discovery recognizes the alias'
+                    assert equal ($alias_name != $'nvim.($case.name)') $case.shortened $case.label
                     assert (($info.alias | encode utf-8 | bytes length) <= $limit) 'the alias respects the platform byte limit'
-                    assert equal ($name | get-session).socket $socket 'the database keeps the canonical socket'
+                    assert equal ($case.name | get-session).socket $socket 'the database keeps the canonical socket'
 
-                    let stopped = nu --no-config-file cli/main.nu kill $name --force | complete
+                    let stopped = nu --no-config-file cli/main.nu kill $case.name --force | complete
                     assert equal $stopped.exit_code 0 $stopped.stderr
                     assert (not ($info.alias | path exists)) 'shutdown removes the alias'
                     assert (not ($socket | path exists)) 'shutdown removes the canonical socket'
