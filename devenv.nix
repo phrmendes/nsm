@@ -9,8 +9,6 @@ in
     MINI_NVIM = "${pkgs.vimPlugins.mini-nvim}";
     NVIM_RUNTIME = "${neovim}/share/nvim/runtime";
     LLS_CHECK_LEVEL = "Hint";
-    LLS_LOG_PATH = "~/.cache/nsm/luals/log";
-    LLS_META_PATH = "~/.cache/nsm/luals/meta";
   };
 
   languages.go.enable = true;
@@ -26,8 +24,6 @@ in
     nushell
     util-linux
   ];
-
-  enterTest = "nu scripts/test.nu";
 
   git-hooks.hooks = {
     nufmt.enable = true;
@@ -63,4 +59,6 @@ in
       language = "system";
     };
   };
+
+  enterTest = "nu scripts/test.nu";
 }
