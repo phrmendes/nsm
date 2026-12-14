@@ -19,7 +19,9 @@ end
 ---@param level integer|nil Notification level, or nil for the default.
 function utils.notify(message, level)
   local text = strip_ansi(tostring(message))
-  if text ~= "" then vim.notify(text, level) end
+  if text ~= "" then
+    vim.notify(text, level)
+  end
 end
 
 --- Return the error message for a failed command.
@@ -43,7 +45,10 @@ end
 ---@param on_stderr fun(line: string)|nil Receives each standard error line, or nil.
 ---@param timeout integer|nil Process timeout in milliseconds, or nil for no timeout.
 function utils.run(command, on_success, on_failure, on_stderr, timeout)
-  local on_error = on_failure or function(result) utils.notify(utils.get_message(command, result), vim.log.levels.ERROR) end
+  local on_error = on_failure
+    or function(result)
+      utils.notify(utils.get_message(command, result), vim.log.levels.ERROR)
+    end
   local options = { text = true, timeout = timeout }
 
   local chunks = {}
@@ -52,7 +57,9 @@ function utils.run(command, on_success, on_failure, on_stderr, timeout)
 
   if on_stderr then
     options.stderr = function(_, data)
-      if not data then return end
+      if not data then
+        return
+      end
 
       table.insert(chunks, data)
       local previous = delivery
@@ -60,7 +67,9 @@ function utils.run(command, on_success, on_failure, on_stderr, timeout)
         .run(
           ---@return nil
           function()
-            if previous then vim.async.pawait(previous) end
+            if previous then
+              vim.async.pawait(previous)
+            end
             vim.async.sleep(0)
             local lines = vim.split(partial .. data, "\n", { plain = true })
             partial = table.remove(lines)
@@ -97,12 +106,16 @@ function utils.run(command, on_success, on_failure, on_stderr, timeout)
             end
           end
         )
-        if delivery then vim.async.pawait(delivery) end
+        if delivery then
+          vim.async.pawait(delivery)
+        end
         vim.async.sleep(0)
         result = assert(result)
         if on_stderr then
           result.stderr = table.concat(chunks)
-          if partial ~= "" then on_stderr(partial) end
+          if partial ~= "" then
+            on_stderr(partial)
+          end
         end
 
         if result.code ~= 0 then

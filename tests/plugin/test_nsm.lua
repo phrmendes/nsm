@@ -54,36 +54,40 @@ local function with_real_cli(body)
     local failure = nil ---@type string|nil
     if nu ~= "" and vim.uv.fs_stat(root) then
       local command = "use tests/cli/fixtures.nu [stop-test-processes]; stop-test-processes " .. vim.json.encode(root)
-      local ran, finished = pcall(
-        function()
-          return vim
-            .system({ nu, "--no-config-file", "--commands", command }, {
-              env = { HOME = root, XDG_STATE_HOME = root, XDG_CONFIG_HOME = root },
-              text = true,
-            })
-            :wait(30000)
-        end
-      )
+      local ran, finished = pcall(function()
+        return vim
+          .system({ nu, "--no-config-file", "--commands", command }, {
+            env = { HOME = root, XDG_STATE_HOME = root, XDG_CONFIG_HOME = root },
+            text = true,
+          })
+          :wait(30000)
+      end)
       if not ran then
         failure = tostring(finished)
       elseif finished.code ~= 0 then
         failure = finished.stderr
       end
     end
-    if not failure then vim.fn.delete(root, "rf") end
+    if not failure then
+      vim.fn.delete(root, "rf")
+    end
     return failure
   end
 
   local setup_ok, setup_err = pcall(setup_real_cli, root, nu, bash, cli)
   if not setup_ok then
     local cleanup_error = cleanup()
-    if cleanup_error then error(tostring(setup_err) .. "\nCleanup failed: " .. cleanup_error) end
+    if cleanup_error then
+      error(tostring(setup_err) .. "\nCleanup failed: " .. cleanup_error)
+    end
     error(setup_err)
   end
 
   local ok, result = pcall(body, root)
   local cleanup_error = cleanup()
-  if not ok and cleanup_error then error(tostring(result) .. "\nCleanup failed: " .. cleanup_error) end
+  if not ok and cleanup_error then
+    error(tostring(result) .. "\nCleanup failed: " .. cleanup_error)
+  end
   assert(ok, result)
   assert(not cleanup_error, cleanup_error)
   return result
@@ -119,8 +123,12 @@ local T = test.new_set({
         local root = test_root
         test_root = nil
         local removed = vim.fn.delete(root, "rf")
-        if not stopped then vim.lsp.log.warn("[nsm test] child stop failed: " .. tostring(stop_err)) end
-        if removed ~= 0 then vim.lsp.log.warn("[nsm test] could not remove " .. root) end
+        if not stopped then
+          vim.lsp.log.warn("[nsm test] child stop failed: " .. tostring(stop_err))
+        end
+        if removed ~= 0 then
+          vim.lsp.log.warn("[nsm test] could not remove " .. root)
+        end
         error(err, 0)
       end
     end,
@@ -129,9 +137,15 @@ local T = test.new_set({
       local root = test_root
       test_root = nil
       local removed = root and vim.fn.delete(root, "rf") or 0
-      if not stopped and removed ~= 0 then error(tostring(err) .. "\nCleanup failed: " .. tostring(root), 0) end
-      if not stopped then error(err, 0) end
-      if removed ~= 0 then error("Could not remove " .. tostring(root), 0) end
+      if not stopped and removed ~= 0 then
+        error(tostring(err) .. "\nCleanup failed: " .. tostring(root), 0)
+      end
+      if not stopped then
+        error(err, 0)
+      end
+      if removed ~= 0 then
+        error("Could not remove " .. tostring(root), 0)
+      end
     end,
     post_once = child.stop,
   },
@@ -232,24 +246,21 @@ T["integration"] = test.new_set()
 
 T["integration"]["reports an empty real picker"] = function()
   ---@type string[]
-  local result = with_real_cli(
-    function()
-      return child.lua([[
+  local result = with_real_cli(function()
+    return child.lua([[
         require("nsm").switch()
         assert(vim.wait(10000, function() return #H.notifications > 0 end, 20), "the empty picker message did not appear")
         return H.texts()
       ]])
-    end
-  )
+  end)
   eq(result, { "There is nothing to pick. Start a session with `nsm new <name>`." })
 end
 
 T["integration"]["reports a blocked project environment"] = function()
   ---@type string[]
-  local notifications = with_real_cli(
-    function(root)
-      return child.lua(
-        [[
+  local notifications = with_real_cli(function(root)
+    return child.lua(
+      [[
           local root = ...
           local project = vim.fs.joinpath(root, "project")
           local loader = vim.fs.joinpath(root, "bin", "direnv")
@@ -267,10 +278,9 @@ T["integration"]["reports a blocked project environment"] = function()
           assert(vim.wait(10000, function() return #errors() > 0 end, 20), "the start error did not arrive")
           return errors()
         ]],
-        { root }
-      )
-    end
-  )
+      { root }
+    )
+  end)
 
   eq(#notifications, 1)
   assert(notifications[1]:find("environment blocked", 1, true))
@@ -279,10 +289,9 @@ end
 
 T["integration"]["refuses and force-stops a real dirty session"] = function()
   ---@type {prompts: string[], notifications: string[]}
-  local result = with_real_cli(
-    function(root)
-      return child.lua(
-        [[
+  local result = with_real_cli(function(root)
+    return child.lua(
+      [[
           local root = ...
           local project = vim.fs.joinpath(root, "project")
           vim.fn.mkdir(project, "p")
@@ -316,10 +325,9 @@ T["integration"]["refuses and force-stops a real dirty session"] = function()
           assert(vim.wait(10000, function() return #prompts == 2 and not vim.uv.fs_stat(socket) and #H.notifications > 0 end, 20), "the forced stop did not finish")
           return { prompts = prompts, notifications = H.texts() }
         ]],
-        { root }
-      )
-    end
-  )
+      { root }
+    )
+  end)
 
   eq(#result.prompts, 2)
   assert(result.prompts[1]:find("unsaved changes", 1, true))
@@ -696,7 +704,11 @@ T["progress"]["a slow failure shows progress and reports its diagnostics only on
     assert(vim.wait(1000, function() return #H.notifications == 4 end))
     return { early = early, final = H.texts(), levels = vim.tbl_map(function(entry) return entry.level or 0 end, H.notifications) }
   ]])
-  eq(result.early, { "Starting work…", "Loading the environment of work with direnv…", "Still loading the environment of work… 5 s" })
+  eq(result.early, {
+    "Starting work…",
+    "Loading the environment of work with direnv…",
+    "Still loading the environment of work… 5 s",
+  })
   eq(#result.final, 4)
   assert(result.final[4]:find("[E] The environment did not load:\ndirenv: blocked\nfull detail", 1, true))
   eq(result.levels[4], vim.log.levels.ERROR)

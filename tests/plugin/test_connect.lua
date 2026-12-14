@@ -31,7 +31,10 @@ local function with_terminal_cli(body)
     vim.fn.mkdir(project, "p")
     vim.fn.mkdir(bin, "p")
     local wrapper = vim.fs.joinpath(bin, "nsm")
-    vim.fn.writefile({ "#!" .. bash, "exec " .. vim.fn.shellescape(nu) .. " --no-config-file " .. vim.fn.shellescape(cli) .. ' "$@"' }, wrapper)
+    vim.fn.writefile(
+      { "#!" .. bash, "exec " .. vim.fn.shellescape(nu) .. " --no-config-file " .. vim.fn.shellescape(cli) .. ' "$@"' },
+      wrapper
+    )
     assert(vim.uv.fs_chmod(wrapper, 493))
 
     source.start({ "-u", "scripts/init.lua" })
@@ -58,27 +61,38 @@ local function with_terminal_cli(body)
       on_stdout = function() end,
     })
     assert(ctx.tui > 0, "could not start terminal UI")
-    assert(vim.wait(5000, function() return #source.api.nvim_list_uis() > 0 end, 20), "terminal UI did not attach")
+    assert(
+      vim.wait(5000, function()
+        return #source.api.nvim_list_uis() > 0
+      end, 20),
+      "terminal UI did not attach"
+    )
     body(ctx)
   end, debug.traceback)
 
-  if vim.uv.fs_stat(root) then vim.fn.writefile({}, vim.fs.joinpath(root, "loader-release")) end
-  if ctx.tui and ctx.tui > 0 then vim.fn.jobstop(ctx.tui) end
-  vim.iter(ctx.jobs):each(function(job) pcall(vim.fn.jobstop, job) end)
-  vim.iter(ctx.channels):each(function(channel) pcall(vim.fn.chanclose, channel) end)
+  if vim.uv.fs_stat(root) then
+    vim.fn.writefile({}, vim.fs.joinpath(root, "loader-release"))
+  end
+  if ctx.tui and ctx.tui > 0 then
+    vim.fn.jobstop(ctx.tui)
+  end
+  vim.iter(ctx.jobs):each(function(job)
+    pcall(vim.fn.jobstop, job)
+  end)
+  vim.iter(ctx.channels):each(function(channel)
+    pcall(vim.fn.chanclose, channel)
+  end)
   local cleanup_error = nil ---@type string|nil
   if nu ~= "" and vim.uv.fs_stat(root) then
     local cleanup = "use tests/cli/fixtures.nu [stop-test-processes]; stop-test-processes " .. vim.json.encode(root)
-    local ran, result = pcall(
-      function()
-        return vim
-          .system({ nu, "--no-config-file", "--commands", cleanup }, {
-            env = { HOME = root, XDG_STATE_HOME = root, XDG_CONFIG_HOME = root },
-            text = true,
-          })
-          :wait(30000)
-      end
-    )
+    local ran, result = pcall(function()
+      return vim
+        .system({ nu, "--no-config-file", "--commands", cleanup }, {
+          env = { HOME = root, XDG_STATE_HOME = root, XDG_CONFIG_HOME = root },
+          text = true,
+        })
+        :wait(30000)
+    end)
     if not ran then
       cleanup_error = tostring(result)
     elseif result.code ~= 0 then
@@ -86,8 +100,12 @@ local function with_terminal_cli(body)
     end
   end
   source.stop()
-  if not cleanup_error then vim.fn.delete(root, "rf") end
-  if not ok and cleanup_error then error(err .. "\nCleanup failed: " .. cleanup_error) end
+  if not cleanup_error then
+    vim.fn.delete(root, "rf")
+  end
+  if not ok and cleanup_error then
+    error(err .. "\nCleanup failed: " .. cleanup_error)
+  end
   assert(ok, err)
   assert(not cleanup_error, cleanup_error)
 end
@@ -163,15 +181,27 @@ T["connect switches a real terminal UI to the target server"] = function()
       on_stdout = function() end,
     })
     assert(tui > 0, "could not start terminal UI")
-    assert(vim.wait(5000, function() return #source.api.nvim_list_uis() > 0 end, 20), "terminal UI did not attach")
+    assert(
+      vim.wait(5000, function()
+        return #source.api.nvim_list_uis() > 0
+      end, 20),
+      "terminal UI did not attach"
+    )
 
     local command = ":lua require('nsm').connect(" .. vim.inspect(target.job.address) .. ")\r"
     vim.fn.chansend(tui, command)
-    assert(vim.wait(5000, function() return #target.api.nvim_list_uis() > 0 end, 20), "terminal UI did not switch")
+    assert(
+      vim.wait(5000, function()
+        return #target.api.nvim_list_uis() > 0
+      end, 20),
+      "terminal UI did not switch"
+    )
     test.expect.equality(#source.api.nvim_list_uis(), 0)
   end, debug.traceback)
 
-  if tui and tui > 0 then vim.fn.jobstop(tui) end
+  if tui and tui > 0 then
+    vim.fn.jobstop(tui)
+  end
   source.stop()
   target.stop()
   assert(ok, err)
@@ -190,7 +220,12 @@ T["switch starts a discovered project and moves the terminal UI"] = function()
   with_terminal_cli(function(ctx)
     local result = vim
       .system({ "git", "init", "--quiet", ctx.project }, {
-        env = { HOME = ctx.root, XDG_CONFIG_HOME = ctx.root, GIT_CONFIG_GLOBAL = "/dev/null", GIT_CONFIG_NOSYSTEM = "1" },
+        env = {
+          HOME = ctx.root,
+          XDG_CONFIG_HOME = ctx.root,
+          GIT_CONFIG_GLOBAL = "/dev/null",
+          GIT_CONFIG_NOSYSTEM = "1",
+        },
         text = true,
       })
       :wait(5000)
@@ -233,7 +268,12 @@ T["a slow start keeps the UI responsive and reports progress"] = function()
     local release = vim.fs.joinpath(ctx.root, "loader-release")
     local socket = vim.fs.joinpath(ctx.root, "nsm", "project.sock")
     local loader = vim.fs.joinpath(ctx.bin, "direnv")
-    vim.fn.writefile({ "#!/bin/sh", 'touch "$NSM_LOADER_READY"', 'while [ ! -f "$NSM_LOADER_RELEASE" ]; do sleep 0.05; done', 'shift 2; exec "$@"' }, loader)
+    vim.fn.writefile({
+      "#!/bin/sh",
+      'touch "$NSM_LOADER_READY"',
+      'while [ ! -f "$NSM_LOADER_RELEASE" ]; do sleep 0.05; done',
+      'shift 2; exec "$@"',
+    }, loader)
     assert(vim.uv.fs_chmod(loader, 493))
     vim.fn.writefile({}, vim.fs.joinpath(ctx.project, ".envrc"))
     ctx.source.lua(
@@ -251,7 +291,12 @@ T["a slow start keeps the UI responsive and reports progress"] = function()
       { ctx.project, ready, release }
     )
     vim.fn.chansend(ctx.tui, ":Nsm new\r")
-    assert(vim.wait(10000, function() return vim.uv.fs_stat(ready) ~= nil end, 20), "the environment loader did not start")
+    assert(
+      vim.wait(10000, function()
+        return vim.uv.fs_stat(ready) ~= nil
+      end, 20),
+      "the environment loader did not start"
+    )
     vim.fn.chansend(ctx.tui, ":let g:nsm_test_responsive = 1\r")
     assert(
       vim.wait(10000, function()
@@ -282,7 +327,12 @@ T["overlapping starts keep both servers and attach only the latest"] = function(
     local fast = vim.fs.joinpath(ctx.root, "fast")
     local loader = vim.fs.joinpath(ctx.bin, "direnv")
     vim.fn.mkdir(fast, "p")
-    vim.fn.writefile({ "#!/bin/sh", 'touch "$NSM_LOADER_READY"', 'while [ ! -f "$NSM_LOADER_RELEASE" ]; do sleep 0.05; done', 'shift 2; exec "$@"' }, loader)
+    vim.fn.writefile({
+      "#!/bin/sh",
+      'touch "$NSM_LOADER_READY"',
+      'while [ ! -f "$NSM_LOADER_RELEASE" ]; do sleep 0.05; done',
+      'shift 2; exec "$@"',
+    }, loader)
     assert(vim.uv.fs_chmod(loader, 493))
     vim.fn.writefile({}, vim.fs.joinpath(ctx.project, ".envrc"))
     ctx.source.lua(
@@ -298,16 +348,25 @@ T["overlapping starts keep both servers and attach only the latest"] = function(
       { ctx.project, fast, ready, release }
     )
     vim.fn.chansend(ctx.tui, ":Nsm new\r")
-    assert(vim.wait(10000, function() return vim.uv.fs_stat(ready) ~= nil end, 20), "the slow start did not begin")
+    assert(
+      vim.wait(10000, function()
+        return vim.uv.fs_stat(ready) ~= nil
+      end, 20),
+      "the slow start did not begin"
+    )
     vim.fn.chansend(ctx.tui, ":Nsm new\r")
     wait_for_switch(ctx, fast_socket)
     vim.fn.writefile({}, release)
     local slow = nil ---@type integer|nil
     assert(
       vim.wait(10000, function()
-        if not vim.uv.fs_stat(slow_socket) then return false end
+        if not vim.uv.fs_stat(slow_socket) then
+          return false
+        end
         local ok, channel = pcall(vim.fn.sockconnect, "pipe", slow_socket, { rpc = true })
-        if not ok or channel <= 0 then return false end
+        if not ok or channel <= 0 then
+          return false
+        end
         slow = channel
         table.insert(ctx.channels, channel)
         return true
@@ -339,7 +398,9 @@ local function open_cli_session(ctx, name, project)
     height = 24,
     env = { HOME = ctx.root, XDG_STATE_HOME = ctx.root, XDG_CONFIG_HOME = ctx.root, TERM = "xterm-256color" },
     on_stdout = function() end,
-    on_exit = function(_, code) exit_code = code end,
+    on_exit = function(_, code)
+      exit_code = code
+    end,
   })
   assert(job > 0, "could not start the CLI")
   table.insert(ctx.jobs, job)
@@ -361,7 +422,12 @@ local function open_cli_session(ctx, name, project)
   --- Quit the terminal UI and wait for the CLI to exit.
   local function close()
     vim.fn.chansend(job, ":qa!\r")
-    assert(vim.wait(10000, function() return exit_code ~= nil end, 20), "the CLI did not exit")
+    assert(
+      vim.wait(10000, function()
+        return exit_code ~= nil
+      end, 20),
+      "the CLI did not exit"
+    )
     test.expect.equality(exit_code, 0)
   end
   return assert(target), socket, close
@@ -389,7 +455,9 @@ local function listed_session(ctx, name)
     :wait(5000)
   assert(listed.code == 0, listed.stderr)
   ---@param row nsm.test.Session
-  local function matches(row) return row.name == name end
+  local function matches(row)
+    return row.name == name
+  end
   local session = vim.iter(vim.json.decode(listed.stdout)):find(matches)
   return session
 end
@@ -400,7 +468,9 @@ T["the CLI opens a new session in a real terminal UI"] = function()
     test.expect.equality(vim.rpcrequest(target, "nvim_eval", "getcwd()"), ctx.project)
     test.expect.equality(vim.rpcrequest(target, "nvim_eval", "$NSM_SESSION"), "demo")
     local session = listed_session(ctx, "demo")
-    assert(session and session.path == ctx.project and session.status == "active" and type(session.attached_at) == "string")
+    assert(
+      session and session.path == ctx.project and session.status == "active" and type(session.attached_at) == "string"
+    )
     close()
   end)
 end
@@ -412,7 +482,12 @@ T["the CLI reuses an inactive session for a new project"] = function()
     assert(initial > 0, "could not connect to the initial server")
     table.insert(ctx.channels, initial)
     pcall(vim.rpcrequest, initial, "nvim_command", "qa!")
-    assert(vim.wait(5000, function() return not vim.uv.fs_stat(socket) end, 20), "the initial server did not stop")
+    assert(
+      vim.wait(5000, function()
+        return not vim.uv.fs_stat(socket)
+      end, 20),
+      "the initial server did not stop"
+    )
 
     local replacement = vim.fs.joinpath(ctx.root, "replacement")
     vim.fn.mkdir(replacement, "p")
@@ -420,7 +495,9 @@ T["the CLI reuses an inactive session for a new project"] = function()
     test.expect.equality(reused_socket, socket)
     test.expect.equality(vim.rpcrequest(target, "nvim_eval", "getcwd()"), replacement)
     local session = listed_session(ctx, "project")
-    assert(session and session.path == replacement and session.status == "active" and type(session.attached_at) == "string")
+    assert(
+      session and session.path == replacement and session.status == "active" and type(session.attached_at) == "string"
+    )
     close()
   end)
 end
@@ -440,7 +517,9 @@ T["terminal kill preserves dirty buffers unless forced"] = function()
     local function kill(force)
       local cli = vim.fs.joinpath(vim.uv.cwd(), "cli", "main.nu")
       local command = { vim.fn.exepath("nu"), "--no-config-file", cli, "kill" }
-      if force then table.insert(command, "--force") end
+      if force then
+        table.insert(command, "--force")
+      end
       table.insert(command, "project")
       local output, exit_code = {}, nil
       local job = vim.fn.jobstart(command, {
@@ -449,12 +528,21 @@ T["terminal kill preserves dirty buffers unless forced"] = function()
         height = 24,
         env = { HOME = ctx.root, XDG_STATE_HOME = ctx.root, XDG_CONFIG_HOME = ctx.root, TERM = "xterm-256color" },
         stdout_buffered = true,
-        on_stdout = function(_, lines) vim.list_extend(output, lines) end,
-        on_exit = function(_, code) exit_code = code end,
+        on_stdout = function(_, lines)
+          vim.list_extend(output, lines)
+        end,
+        on_exit = function(_, code)
+          exit_code = code
+        end,
       })
       assert(job > 0, "could not start the CLI")
       table.insert(ctx.jobs, job)
-      assert(vim.wait(10000, function() return exit_code ~= nil end, 20), "the CLI did not exit")
+      assert(
+        vim.wait(10000, function()
+          return exit_code ~= nil
+        end, 20),
+        "the CLI did not exit"
+      )
       return assert(exit_code), table.concat(output, "\n")
     end
 
@@ -465,7 +553,12 @@ T["terminal kill preserves dirty buffers unless forced"] = function()
 
     code, message = kill(true)
     test.expect.equality(code, 0)
-    assert(vim.wait(5000, function() return not vim.uv.fs_stat(socket) end, 20), "the forced stop did not remove the socket")
+    assert(
+      vim.wait(5000, function()
+        return not vim.uv.fs_stat(socket)
+      end, 20),
+      "the forced stop did not remove the socket"
+    )
     assert(listed_session(ctx, "project") == nil, "the stopped session remains in the store")
   end)
 end
