@@ -6,7 +6,7 @@ Requires Neovim 0.13+ and a UI that supports Neovim's `connect` event. Otherwise
 
 ## Demo
 
-[Watch the demo](demo.mp4)
+![nsm session switching demo](doc/demo.gif)
 
 ## Installation
 
