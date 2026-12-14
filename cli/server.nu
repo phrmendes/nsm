@@ -21,6 +21,16 @@ const PLAIN_TIMEOUT = 5
 const ENVIRONMENT_INTERVAL = 200ms
 const HEARTBEAT = 5sec
 
+# Publish a bounded discovery alias without replacing the primary socket.
+const DISCOVERY = [
+    'local run = vim.fn.stdpath("run")'
+    'local name = "nvim." .. vim.env.NSM_SESSION'
+    'local room = (vim.fn.has("macunix") == 1 and 103 or 107) - #run - 1'
+    'assert(room > 5, "nsm: shorten XDG_RUNTIME_DIR or TMPDIR for native discovery")'
+    'if #name > room then name = "nvim." .. vim.fn.sha256(name):sub(1, room - 5) end'
+    'vim.g.nsm_socket = vim.fn.serverstart(vim.fs.joinpath(run, name))'
+] | str join '; '
+
 # Write the process id to the file in $1, then close every file above 2 before `nvim` runs, so the server does not hold a file of its parent.
 const CLOSE_FDS = 'printf %s $$ > "$1" || exit 1; shift; for fd in /dev/fd/*; do fd=${fd##*/}; [ "$fd" -gt 2 ] && eval "exec $fd>&-"; done; exec "$@"'
 
@@ -127,8 +137,9 @@ def start-server []: record<name: string, path: string, socket: string> -> nothi
         print --stderr $'Loading the environment of ($session.name) with ($environment | first)…'
     }
 
+    let discovery = $'lua vim.env.NSM_SESSION = ($session.name | to json --raw); ($DISCOVERY)'
     with-env {NSM_SESSION: $session.name} {
-        setsid --fork bash -c $CLOSE_FDS bash $pid_file ...$environment nvim --headless --listen $session.socket ...$restore o+e> $log
+        setsid --fork bash -c $CLOSE_FDS bash $pid_file ...$environment nvim --headless --listen $session.socket --cmd $discovery ...$restore o+e> $log
     }
 
     wait-until {

@@ -242,6 +242,41 @@ def "test process-listing-matches-the-exact-socket" []: nothing -> nothing {
     }
 }
 
+def "test start-publishes-a-bounded-native-socket-and-preserves-its-primary" []: nothing -> nothing {
+    for name in [
+        work
+        ('a' | fill --width 50 --character a)
+    ] {
+        in-store {|root|
+            let run = $root | path join runtime ('r' | fill --width 20 --character r)
+            make-dir $run
+            with-env {XDG_RUNTIME_DIR: $run} {
+                save-session $name $root | ignore
+                let socket = ($name | get-session).socket
+                finally {|| stop-server $socket } {
+                    let started = nu --no-config-file cli/main.nu start $name | complete
+                    assert equal $started.exit_code 0 $started.stderr
+                    let answer = nvim --headless --clean --server $socket --remote-expr 'json_encode({"primary": v:servername, "alias": get(g:, "nsm_socket", ""), "sockets": serverlist()})' | complete
+                    assert equal $answer.exit_code 0 $answer.stderr
+                    let info = $answer.stdout | from json
+                    assert equal $info.primary $socket 'the stored address remains primary'
+                    assert ($info.alias | is-not-empty) 'a native discovery alias exists'
+                    assert ($info.alias in $info.sockets) 'the same server owns the alias'
+                    assert ($info.alias | path basename | str starts-with 'nvim.') 'native discovery recognizes the alias'
+                    let limit = if $nu.os-info.name == macos { 103 } else { 107 }
+                    assert (($info.alias | encode utf-8 | bytes length) <= $limit) 'the alias respects the platform byte limit'
+                    assert equal ($name | get-session).socket $socket 'the database keeps the canonical socket'
+
+                    let stopped = nu --no-config-file cli/main.nu kill $name --force | complete
+                    assert equal $stopped.exit_code 0 $stopped.stderr
+                    assert (not ($info.alias | path exists)) 'shutdown removes the alias'
+                    assert (not ($socket | path exists)) 'shutdown removes the canonical socket'
+                }
+            }
+        }
+    }
+}
+
 def "test start-uses-the-stored-socket-and-records-the-attachment" []: nothing -> nothing {
     in-store {|root|
         let project = $root | path join project
