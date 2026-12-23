@@ -65,9 +65,8 @@ def get-log-file []: string -> string {
 
 # Return the last lines of a log file without colour codes.
 def read-log-tail []: string -> string {
-    let log = $in
     try {
-        let result = ^tail -n 10 -- $log | complete
+        let result = ^tail -n 10 -- $in | complete
         if $result.exit_code != 0 { return '' }
         $result.stdout | ansi strip | lines | where ($it | is-not-empty) | str join (char nl)
     } catch {
@@ -260,6 +259,7 @@ def stop-server [name: string, socket: path, force: bool]: nothing -> nothing {
     } else {
         '<C-\><C-N>:lua local old=vim.o.autowriteall; vim.o.autowriteall=false; pcall(vim.cmd, "qall"); vim.o.autowriteall=old<CR>'
     }
+
     timeout --kill-after=2 $REMOTE_TIMEOUT nvim --headless --clean --server $socket --remote-send $command | complete | ignore
 
     let attempts = if $force { $SIGNAL_ATTEMPTS } else { $POLL_ATTEMPTS }

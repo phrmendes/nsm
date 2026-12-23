@@ -1,129 +1,61 @@
                                                                            *nsm*
 *nsm.nvim*
 
-Keep one detached Neovim server per project. The CLI manages sessions.
-Native `:connect` switches the current UI between running servers.
-The UI must support the connect event. Otherwise `:connect` detaches it.
+Keep one detached Neovim server per project.
 
 Installation ~
 *nsm-installation*
 
-Install the nsm command with Nix:
+Install the CLI with Nix:
 >sh
   nix profile install github:phrmendes/nsm
 <
-On a supported system without Nix, use the release installer:
+Or use the release installer on a supported system:
 >sh
   curl -fsSL https://github.com/phrmendes/nsm/releases/latest/download/install.sh | sh
 <
-The installer checks the checksum. It checks the release signature when
-`ssh-keygen` is available, and warns when it cannot check the signature.
-It installs the command in `~/.local/bin` by default.
+The installer checks checksums and uses `ssh-keygen` for release signatures.
+It warns if signature verification is unavailable. The default destination
+is `~/.local/bin`. Add it to `PATH`.
 
 Install the Neovim plugin with `vim.pack`:
 >lua
   vim.pack.add({ 'https://github.com/phrmendes/nsm' })
 <
-Without Nix, you can install the CLI when `vim.pack` installs or updates
-the plugin. Register this autocmd before `vim.pack.add`:
->lua
-  vim.api.nvim_create_autocmd('PackChanged', {
-    callback = function(event)
-      if event.data.spec.name ~= 'nsm' or event.data.kind == 'delete' then
-        return
-      end
-
-      vim.system({ 'sh', vim.fs.joinpath(event.data.path, 'scripts', 'install.sh') })
-    end,
-  })
-<
 
 Neovim commands ~
 *nsm-commands*
 
-- :connect switches the current UI to a running server.
-- :detach leaves the server running.
+- `:connect`: select a running server and switch the current UI to it.
+- `:detach`: disconnect the UI without stopping the server.
+
+Switching preserves managed servers and their buffers.
 
 Native discovery ~
 *nsm-discovery*
 
-Start sessions with the CLI before opening :connect. Native discovery is
-global to the current user and runtime directory. It includes ordinary Neovim
-servers, not only nsm sessions. It ignores plugin scope and NSM_SCOPE.
-
-Unresponsive servers, including stopped processes, do not appear. Use nsm list
-to inspect stored sessions, including servers that listen but do not answer.
-Native :connect uses vim.ui.select and sorts by Neovim activity, not CLI history.
-
-A managed server publishes an additional nvim.<session> socket through
-serverstart(). Long runtime paths can require a hashed session label.
-The stored primary socket does not change. Native :restart recreates the alias.
-Discovery follows Neovim's socket-name convention without private API patches.
-
-Existing servers require a CLI stop/start to acquire the new startup arguments.
-Native :restart alone cannot add them. Save changes before stopping a session:
->sh
-  nsm kill work
-  nsm new work ~/Projects/work
-<
+Discovery lists responsive Neovim servers in the current user's runtime
+directory, including servers outside nsm. It ignores CLI scope filters and
+sorts by Neovim activity.
 
 Attachment history ~
 *nsm-history*
 
-CLI operations and managed UI attachments update attached_at. The plugin
-captures the time at UIEnter and records it asynchronously. It records
-already-attached UIs when it initializes. Repeated setup does not duplicate
-hooks or writes. Older events cannot overwrite newer attachment times.
-A history failure warns without preventing switching. Recording never creates
-a session. Native discovery probes do not change attachment history.
-Use nsm last to open the previous attachment. Native ordering is separate.
+CLI operations and UI attachments record session history.
+`nsm last` opens the previous session.
 
-The plugin makes managed UI channels detachable, so switching preserves the
-old server. It leaves ordinary editors and remote tunnel addresses unchanged.
+Keymaps ~
+*nsm-keymaps*
 
-Setup ~
-*nsm-setup*
-
->lua
-  local err = require("nsm").setup({ keymap = "<leader>w" })
-
-  if err then
-    return
-  end
-<
-Lifecycle hooks initialize automatically. Setup only configures an optional
-switching key and returns an error if the mapping fails.
-
-- keymap: the key that runs :connect. There is no key by default.
-  Use false to remove the plugin's key. Setup preserves keys that you replace.
-
-Alternatively, map the native command yourself:
+Define an optional native keymap:
 >lua
   vim.keymap.set("n", "<leader>w", "<Cmd>connect<CR>")
 <
 
-Migration ~
-*nsm-migration*
-
-The plugin no longer defines commands or Plug mappings. Remove setup.scope.
-NSM_SCOPE now affects only CLI pickers, which retain scope filtering.
-
-- Replace :Nsm, switch(), and <Plug>(nsm-switch) with native :connect.
-- Replace :Nsm new, new(), and <Plug>(nsm-new) with nsm new or nsm start.
-- Replace :Nsm kill, kill(), and <Plug>(nsm-kill) with nsm kill.
-- Replace :Nsm last, last(), and <Plug>(nsm-last) with CLI nsm last.
-- Replace connect(address) with native :connect {address}.
-- Remove calls to command() and complete().
-
-The remaining Lua API consists of setup() and current().
-
-
 Statusline ~
 *nsm-statusline*
 
-`require("nsm").current()` returns the name of the session, or nil outside
-a session. Show it in the statusline:
-
+Use |nsm.current()| in a statusline:
 >lua
   vim.o.statusline = [=[%f %=%{v:lua.require'nsm'.current() is v:null ? '' : v:lua.require'nsm'.current()}]=]
 <
@@ -133,28 +65,24 @@ Terminal commands ~
 
 - `nsm attach [name-or-directory]`: create or open a session, or pick one.
 - `nsm switch`: pick another session.
-- `nsm last`: return to the previous session. Use `--print` to print its
-  socket and not open it.
+- `nsm last`: open the previous session. `--print` prints its socket instead.
 - `nsm new <name> [path]`: create a named session.
-- `nsm start <name-or-directory>`: start a session and print its socket.
-- `nsm list`: print the sessions and their status. Use `--json` for scripts.
-- `nsm pick`: print the picker rows as JSON.
+- `nsm start <name-or-directory>`: start a server and print its socket.
+- `nsm list`: print sessions and status. `--json` produces JSON for scripts.
+- `nsm pick`: print picker rows as JSON. See |nsm-rows|.
 - `nsm kill [name]`: stop a session, or every session with `--all`.
-- `nsm touch <socket> <timestamp>`: record an attachment in Unix nanoseconds
-  for an existing canonical socket. Older events have no effect.
-- `nsm names`: print the session names, one per line.
-- `nsm completions <shell>`: print the completion script of `bash`, `zsh`, or
-  `nu`. See |nsm-completion|.
+- `nsm touch <socket> <timestamp>`: record an existing socket's attachment time
+  in Unix nanoseconds.
+- `nsm names`: print session names, one per line.
+- `nsm completions <shell>`: print a completion script. See |nsm-completion|.
 - `nsm --version`: print the version.
 - `nsm a`, `nsm s`, `nsm l`, `nsm n`, `nsm ls`, `nsm k`: short forms.
 
-Pass `--scope <path>` to `attach`, `switch`, or `kill` to limit the picker
-to one directory.
+`--scope <path>` limits the `attach`, `switch`, and `kill` pickers.
+`NSM_SCOPE` supplies their default scope.
 
 Shell completion ~
 *nsm-completion*
-
-The scripts complete the commands, the session names, and directories.
 
 - bash: add `eval "$(nsm completions bash)"` to `~/.bashrc`.
 - zsh: add `eval "$(nsm completions zsh)"` to `~/.zshrc`, after `compinit`.
@@ -164,19 +92,17 @@ The scripts complete the commands, the session names, and directories.
 Session status ~
 *nsm-status*
 
-- `active`: the server listens on its socket. A server that is busy with a
-  long task is still active.
+- `active`: the server listens, even if it is busy and cannot answer.
 - `inactive`: the server does not run. `nsm attach` starts it again.
 
-`nsm kill` refuses a session with unsaved buffers, and a server that does
-not answer. Both refusals use exit code 3. Pass `--force` to stop the session
-anyway. `--force` ends a server that does not answer with a signal.
+`nsm kill` refuses unsaved buffers and unresponsive servers with exit code 3.
+Use `--force` to stop them anyway, including with signals when necessary.
 
 Configuration ~
 *nsm-configuration*
 
-Create `~/.config/.nsm.nuon`. Every key is optional.
-
+Create `~/.config/.nsm.nuon`, or `$XDG_CONFIG_HOME/.nsm.nuon` when set.
+Every key is optional:
 >
   {
     projects: ["~/Projects", "/mnt/external/projects"]
@@ -186,113 +112,80 @@ Create `~/.config/.nsm.nuon`. Every key is optional.
   }
 <
 
-- `projects`: the directories that hold your projects. The picker lists the
-  git repositories up to four levels below them. Omit it for no repositories.
-- `icons`: the icon of each `source` in |nsm-rows|.
-- `restore.file`: a Vimscript file, relative to the project, that a new
-  server runs. It runs project code, so enable it only for trusted projects.
-- `start.environment`: load the environment of the project, see |nsm-environment|.
-- `start.timeout`: a positive integer of seconds to wait for a server that
-  loads an environment. The default is 300.
+- `projects`: string paths to roots. CLI pickers discover git repositories
+  up to four levels below them.
+- `icons`: string icons for the sources in |nsm-rows|.
+- `restore.file`: a Vimscript file to load, relative to the project, or null.
+  It runs project code. Enable it only for trusted projects.
+- `start.environment`: a boolean, default true. Set false to skip
+  |nsm-environment| loading.
+- `start.timeout`: a positive integer of seconds for environment startup,
+  default 300.
 
-Project roots and icons must be strings. `start.environment` must be a boolean,
-and `restore.file` must be a string or null. Invalid configuration reports
-the file and key before startup.
+Invalid configuration reports the file and key before startup.
 
-Environment ~
+Project environments ~
 *nsm-environment*
 
-A server starts inside the environment of its project. With a `.envrc`,
-`nsm` runs `direnv exec <directory> nvim`. With a `devenv.nix` and no
-`.envrc`, it runs `devenv shell -- nvim`. Without both files, it runs `nvim`.
+With `.envrc`, nsm runs `direnv exec <directory> nvim`. With `devenv.nix` and
+no `.envrc`, it runs `devenv shell -- nvim`. Otherwise, it runs `nvim` directly.
 
-If the environment does not load, `nsm start` fails with the message of the
-tool and starts no server. For example, run `direnv allow` for a blocked
-`.envrc`. The output of the start is in `<name>.log`, next to the socket.
-Set `start.environment` to `false` to start every server without it.
+Loader failures stop startup and include the tool's diagnostics. Run
+`direnv allow` for a blocked `.envrc`. Startup logs are in `<name>.log`,
+next to the canonical socket.
 
 Picker rows ~
 *nsm-rows*
 
-`nsm pick` prints one JSON object per row. The fields are:
+`nsm pick` returns JSON rows with these fields:
 
-- `label`: the text that the picker shows.
-- `name`: the session name, or null for a directory.
-- `path`: the directory.
-- `source`: where the row comes from.
+- `label`: display text.
+- `name`: session name, or null for a directory.
+- `path`: project directory.
+- `source`: `running`, `stored`, `directory`, or `zoxide`.
 
-The values of `source` are:
-
-- `running`: a session whose server runs.
-- `stored`: a session whose server does not run.
-- `directory`: a git repository below a project root.
-- `zoxide`: a recent directory that zoxide knows.
+`running` and `stored` identify sessions with and without running servers.
+`directory` identifies a git repository under a configured root.
+`zoxide` identifies a recent directory.
 
 Remote use ~
 *nsm-remote*
 
-Neovim 0.13 adds SSH support to `:connect`. On a remote host, install
-`nsm` with `git`, then use native `:connect` inside the remote session.
+Use native |remote-ssh| for SSH connections. Install nsm and git on the remote
+host.
 
 Requirements ~
 *nsm-requirements*
 
-- Linux on x86_64 or macOS 15+ (Apple Silicon or Intel), and Neovim 0.13+
-- `nsm` on `PATH`: the Nix package and the release file bundle Nushell,
-  `setsid`, and `timeout`
-- `bash` on `PATH` to start the server
-- `git` on `PATH` to name a session after its repository root
-- `zoxide` on `PATH` for recent directories
-- `direnv` or `devenv` on `PATH` for projects with a `.envrc` or a `devenv.nix`
+- Linux x86_64 or macOS 15+ on Apple Silicon or Intel.
+- Neovim 0.13+ and a UI that supports the connect event. Otherwise, `:connect`
+  detaches the UI.
+- nsm and bash on `PATH`. Nix and release packages include Nushell, `setsid`,
+  and `timeout`.
+- git for repository-based session names.
+- zoxide for recent directories.
+- direnv or devenv for projects that use their environment files.
 
 Development ~
 *nsm-development*
 
-`devenv test` runs the checks and tests. LuaLS checks ordinary Lua files,
-including tests. It does not check Lua inside child-process strings.
+`devenv test` runs tests and checks.
 
 Troubleshooting ~
 *nsm-health*
 
-Run `:checkhealth nsm` to check the command, Neovim, and optional tools.
-The report shows the resolved CLI path and the result of `nsm --version`.
-A failed version command reports an error. The check waits at most one second
-and does not require matching CLI and plugin versions.
-The check cannot confirm whether the UI supports the connect event.
+Run `:checkhealth nsm` for dependency, CLI path, and version diagnostics.
+It cannot verify UI support for the connect event.
 
-A socket path can use at most 103 UTF-8 bytes on macOS or 107 on Linux.
-If startup reports an oversized path, shorten the session name or `XDG_STATE_HOME`.
-This check preserves existing files and does not rename stored socket paths.
-
-------------------------------------------------------------------------------
-Class ~
-{nsm.Config}
-Fields ~
-{keymap} `(string|false|nil)` Key that runs :connect. There is no key by default. Use false to remove it.
+Socket paths allow at most 103 UTF-8 bytes on macOS or 107 on Linux.
+Shorten the session name or `XDG_STATE_HOME` when the canonical path is too long.
 
 ------------------------------------------------------------------------------
                                                                  *nsm.current()*
                                 `nsm.current`()
-Return the name of the session that runs this Neovim, or nil.
-
-Use it in a statusline. The name comes from `NSM_SESSION`, which `nsm` sets
-when it starts a server.
-
+Return the session name from NSM_SESSION, or nil outside a session.
 Return ~
-`(string|nil)` name Current session name, or nil outside a session.
-
-------------------------------------------------------------------------------
-                                                                   *nsm.setup()*
-                              `nsm.setup`({opts})
-Initialize UI lifecycle hooks and set the optional switching key.
-
-Leave the defaults alone when `opts` is missing. Pass `keymap = false` to
-remove the key of the plugin. A key that you own stays.
-
-Parameters ~
-{opts} `(nsm.Config|nil)` Configuration options, or nil to keep current settings.
-Return ~
-`(string|nil)` error Mapping error, or nil on success.
+`(string|nil)` name
 
 
  vim:tw=78:ts=8:noet:ft=help:norl:

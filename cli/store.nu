@@ -1,6 +1,8 @@
 # nu-lint-ignore-file: block_brace_spacing, max_positional_params, redundant_ignore
 
-use lib.nu [fail]
+use lib.nu [fail remove-path warn]
+
+const STORE_VERSION = 1
 
 # Return the directory of the nsm state.
 def get-state-dir []: nothing -> string {
@@ -13,10 +15,11 @@ def get-db-file []: nothing -> string {
 }
 
 # Run SQL with named parameters against the sessions database.
-def run-sql [--params: record = {}]: string -> table {
+def run-sql [--params: record = {}, --file: path]: string -> table {
     let query = $in
+    let database = $file | default {|| get-db-file }
     try {
-        open (get-db-file) | query db $query --params $params
+        open $database | query db $query --params $params
     } catch {|err|
         fail $'Cannot query the sessions: ($err.msg)'
     }
@@ -27,18 +30,27 @@ def get-time []: nothing -> int {
     date now | into int
 }
 
-# Convert the attachment times of an older store from seconds to nanoseconds.
-def migrate-store []: nothing -> nothing {
-    let version = 'select user_version from pragma_user_version' | run-sql | first | get user_version
+# Create a complete current-format database at a new path.
+def new-store [file: path]: nothing -> nothing {
+    [[seed]; [0]] | into sqlite $file --table-name seed
 
-    if $version < 1 {
-        'create table if not exists nsm_migrations (version integer primary key)' | run-sql | ignore
-        'create trigger if not exists nsm_migrate_attached_at after insert on nsm_migrations
-            when new.version = 1 begin
-                update sessions set attached_at = attached_at * 1000000000 where attached_at is not null;
-            end' | run-sql | ignore
-        'insert or ignore into nsm_migrations (version) values (1)' | run-sql | ignore
-        'pragma user_version = 1' | run-sql | ignore
+    for query in [
+        'create table sessions (
+            name text primary key,
+            path text not null,
+            socket text not null,
+            created_at integer not null,
+            attached_at integer
+        )'
+        'create table session_locks (
+            name text primary key,
+            owner integer not null,
+            token text not null
+        )'
+        'drop table seed'
+        $'pragma user_version = ($STORE_VERSION)'
+    ] {
+        $query | run-sql --file $file | ignore
     }
 }
 
@@ -69,7 +81,7 @@ export def list-session-names []: nothing -> list<string> {
     'select name from sessions' | run-sql | get name
 }
 
-# Create the sessions database and its table, and migrate an old database.
+# Open only the current format, or publish a complete new store atomically.
 export def create-store []: nothing -> nothing {
     try {
         mkdir (get-state-dir)
@@ -77,52 +89,33 @@ export def create-store []: nothing -> nothing {
         fail $"Cannot create (get-state-dir): ($err.msg)"
     }
 
-    let initializing = not (get-db-file | path exists)
-    if $initializing {
+    if not (get-db-file | path exists) {
+        let temporary = mktemp --directory --tmpdir-path (get-state-dir) store.XXXXXX
+
         try {
-            [[seed]; [0]] | into sqlite (get-db-file) --table-name seed
+            let file = $temporary | path join sessions.db
+            new-store $file
+            let published = ^link $file (get-db-file) | complete
+            if $published.exit_code != 0 and not (get-db-file | path exists) {
+                fail $'Cannot publish the sessions database: ($published.stderr | str trim)'
+            }
         } catch {|err|
-            if not (get-db-file | path exists) { error make $err }
+            try {
+                $temporary | remove-path
+            } catch {|cleanup|
+                warn $'Cannot remove temporary store: ($cleanup.msg)'
+            }
+            error make $err
         }
+
+        $temporary | remove-path
     }
 
-    mut ready = false
-    mut last_error = {msg: 'Cannot initialize the sessions database.'}
+    let version = 'select user_version from pragma_user_version' | run-sql | first | get user_version
 
-    for _ in 1..500 {
-        let failure = try {
-            'select 1' | run-sql | ignore
-            null
-        } catch {|err| $err }
-        if $failure == null {
-            $ready = true
-            break
-        }
-        $last_error = $failure
-        sleep 10ms
+    if $version != $STORE_VERSION {
+        fail $'Unsupported session database format ($version). Expected ($STORE_VERSION).'
     }
-
-    if not $ready { error make $last_error }
-
-    if $initializing {
-        'drop table if exists seed' | run-sql | ignore
-    }
-
-    'create table if not exists sessions (
-        name text primary key,
-        path text not null,
-        socket text not null,
-        created_at integer not null,
-        attached_at integer
-    )' | run-sql | ignore
-
-    'create table if not exists session_locks (
-        name text primary key,
-        owner integer not null,
-        token text not null
-    )' | run-sql | ignore
-
-    migrate-store
 }
 
 # Claim a lock when it has no owner, and return its current owner.

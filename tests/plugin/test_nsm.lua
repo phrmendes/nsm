@@ -105,102 +105,49 @@ T["health"]["reports the resolved executable"] = function()
   assert(report:find(path, 1, true))
 end
 
-T["setup"] = test.new_set()
-
-T["setup"]["returns mapping errors without throwing"] = function()
-  ---@type {ok: boolean, err: string|userdata}
-  local result = child.lua_func(function()
-    local ok, err = pcall(require("nsm").setup, { keymap = "" })
-
-    return { ok = ok, err = err or vim.NIL }
-  end)
-
-  eq(result.ok, true)
-  eq(type(result.err), "string")
-  assert(#result.err > 0)
-end
-
-T["setup"]["a new key replaces the previous key"] = function()
-  child.lua_func(function()
-    require("nsm").setup({ keymap = "<leader>w" })
-    require("nsm").setup({ keymap = "<leader>s" })
-  end)
-
-  eq(child.fn.maparg("<leader>w", "n"), "")
-  eq(child.fn.maparg("<leader>s", "n", false, true).rhs, "<Cmd>connect<CR>")
-end
-
-T["setup"]["preserves a replacement mapping"] = function()
-  child.lua_func(function()
-    require("nsm").setup({ keymap = "<leader>w" })
-    vim.keymap.set("n", "<leader>w", '<cmd>echo "user"<cr>')
-
-    require("nsm").setup({ keymap = false })
-  end)
-
-  eq(child.fn.maparg("<leader>w", "n"), '<Cmd>echo "user"<CR>')
-end
-
-T["setup"]["handles a mapping removed by the user"] = function()
-  ---@type {ok: boolean, rhs: string}
-  local result = child.lua_func(function()
-    local nsm = require("nsm")
-
-    nsm.setup({ keymap = "<leader>w" })
-    vim.keymap.del("n", "<leader>w")
-
-    return { ok = pcall(nsm.setup, { keymap = "<leader>s" }), rhs = vim.fn.maparg("<leader>s", "n") }
-  end)
-
-  eq(result, { ok = true, rhs = "<Cmd>connect<CR>" })
-end
-
-T["setup"]["removes its original mapping after the leader changes"] = function()
-  ---@type {ok: boolean, old: string, new: string}
-  local result = child.lua_func(function()
-    local nsm = require("nsm")
-
-    vim.g.mapleader = " "
-    nsm.setup({ keymap = "<leader>w" })
-
-    vim.g.mapleader = ","
-    vim.keymap.set("n", ",w", '<cmd>echo "user"<cr>')
-
-    return { ok = pcall(nsm.setup, { keymap = false }), old = vim.fn.maparg(" w", "n"), new = vim.fn.maparg(",w", "n") }
-  end)
-
-  eq(result, { ok = true, old = "", new = '<Cmd>echo "user"<CR>' })
-end
-
-T["setup"]["removes its global mapping under a buffer-local mapping"] = function()
-  ---@type {local_rhs: string, global_rhs: string}
-  local result = child.lua_func(function()
-    local nsm = require("nsm")
-
-    nsm.setup({ keymap = "<leader>w" })
-    vim.keymap.set("n", "<leader>w", '<cmd>echo "local"<cr>', { buffer = true })
-
-    nsm.setup({ keymap = false })
-
-    local local_rhs = vim.fn.maparg("<leader>w", "n")
-    vim.keymap.del("n", "<leader>w", { buffer = true })
-
-    return { local_rhs = local_rhs, global_rhs = vim.fn.maparg("<leader>w", "n") }
-  end)
-
-  eq(result, { local_rhs = '<Cmd>echo "local"<CR>', global_rhs = "" })
-end
-
 T["lifecycle"] = test.new_set()
 
-T["lifecycle"]["initializes automatically without registering switching commands"] = function()
+T["lifecycle"]["rejects unsupported Neovim before initialization"] = function()
+  ---@type {ok: boolean, error: string, calls: integer, hooks: integer}
+  local result = child.lua_func(function()
+    local original = vim.fn.has
+    local calls = 0
+
+    ---@param feature string Feature name.
+    local function has(feature)
+      if feature == "nvim-0.13" then
+        return 0
+      end
+
+      return original(feature)
+    end
+
+    local function record()
+      calls = calls + 1
+    end
+
+    vim.fn.has = has
+    vim.system = record
+
+    local ok, err = pcall(require, "nsm")
+
+    return { ok = ok, error = tostring(err), calls = calls, hooks = vim.fn.exists("#nsm#UIEnter") }
+  end)
+
+  eq(result.ok, false)
+  assert(result.error:find("Neovim 0.13 or newer is required", 1, true))
+  eq(result.calls, 0)
+  eq(result.hooks, 0)
+end
+
+T["lifecycle"]["initializes automatically without owning commands or mappings"] = function()
   ---@type {rhs: string, command: integer, plug: string, api: string[], hooks: integer}
   local result = child.lua_func(function()
+    vim.keymap.set("n", "<leader>w", '<Cmd>echo "user"<CR>')
+
     vim.cmd("runtime plugin/nsm.lua")
 
     local nsm = require("nsm")
-
-    nsm.setup({ keymap = "<leader>w" })
 
     return {
       rhs = vim.fn.maparg("<leader>w", "n"),
@@ -211,10 +158,10 @@ T["lifecycle"]["initializes automatically without registering switching commands
     }
   end)
 
-  eq(result, { rhs = "<Cmd>connect<CR>", command = 0, plug = "", api = { "current", "setup" }, hooks = 1 })
+  eq(result, { rhs = '<Cmd>echo "user"<CR>', command = 0, plug = "", api = { "current" }, hooks = 1 })
 end
 
-T["lifecycle"]["repeated setup records an existing managed UI once"] = function()
+T["lifecycle"]["repeated loading records an existing managed UI once"] = function()
   ---@type {observation: nsm.test.Observation, hooks: integer}
   local result = child.lua_func(function()
     local observation = require("tests.plugin.fixtures").observe_ui(true)
@@ -231,8 +178,7 @@ T["lifecycle"]["repeated setup records an existing managed UI once"] = function(
 
     vim.system = succeed
 
-    require("nsm").setup()
-    require("nsm").setup()
+    require("nsm")
 
     assert(
       vim.wait(3000, function()
@@ -240,6 +186,9 @@ T["lifecycle"]["repeated setup records an existing managed UI once"] = function(
       end, 10),
       "attachment was not recorded"
     )
+
+    vim.cmd("runtime plugin/nsm.lua")
+    vim.cmd("runtime plugin/nsm.lua")
 
     return { observation = observation, hooks = #vim.api.nvim_get_autocmds({ group = "nsm", event = "UIEnter" }) }
   end)
@@ -268,7 +217,7 @@ T["lifecycle"]["ordinary editors keep their UI policy and make no history reques
 
     vim.system = record
 
-    require("nsm").setup()
+    require("nsm")
 
     vim.wait(100)
 
@@ -313,7 +262,7 @@ failures["warn without changing a tunnel address or preventing switching"] = fun
         end,
       }
 
-      require("nsm").setup()
+      require("nsm")
       vim.cmd.connect()
 
       assert(

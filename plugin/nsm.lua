@@ -1,1 +1,1 @@
-require("nsm").setup()
+require("nsm")

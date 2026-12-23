@@ -17,6 +17,7 @@ def main []: nothing -> nothing {
 
     for file in $files {
         print $"🧪 ($file | path basename)"
+
         nu --no-config-file $file
     }
 

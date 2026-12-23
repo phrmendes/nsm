@@ -24,7 +24,7 @@ curl -fsSL https://github.com/phrmendes/nsm/releases/latest/download/install.sh 
 
 The installer checks checksums and, with `ssh-keygen`, release signatures. Add `~/.local/bin` to `PATH`.
 
-Install the Neovim plugin with `vim.pack`. No setup is necessary.
+Install the Neovim plugin with `vim.pack`:
 
 ```lua
 vim.pack.add({ "https://github.com/phrmendes/nsm" })
@@ -41,7 +41,7 @@ nsm kill work             # Stop a session, with unsaved-buffer protection
 
 Inside Neovim, use `:connect` to select a running server and `:detach` to leave the server running.
 
-Run `:checkhealth nsm` to check the installation. See [`:help nsm`](doc/nsm.txt) for configuration, commands, migration, and troubleshooting.
+Run `:checkhealth nsm` to check the installation. See [`:help nsm`](doc/nsm.txt) for configuration, commands, and troubleshooting.
 
 ## License
 

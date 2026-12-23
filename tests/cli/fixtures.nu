@@ -4,11 +4,6 @@ use ../../cli/lib.nu [fail remove-path]
 use ../../cli/server.nu [find-server-pid is-alive wait-until]
 use ../../cli/store.nu [create-store]
 
-# Return the path of bash, or an `env` command that finds it.
-export def get-bash []: nothing -> string {
-    which bash | get --optional 0.path | default '/usr/bin/env bash'
-}
-
 # Create a directory, or fail with the reason.
 export def make-dir [path: path]: nothing -> nothing {
     try {
@@ -22,18 +17,11 @@ export def make-dir [path: path]: nothing -> nothing {
 export def in-root [body: closure]: nothing -> nothing {
     let root = mktemp --directory --tmpdir-path /tmp nsm-test.XXXXXX | path expand
 
-    try {
+    finally {||
+        $root | remove-path
+    } {
         do $body $root
-    } catch {|err|
-        try {
-            $root | remove-path
-        } catch {|cleanup|
-            print --stderr $'Cannot clean up ($root): ($cleanup.msg)'
-        }
-        error make $err
     }
-
-    $root | remove-path
 }
 
 # Run a closure against an empty session store in a temporary directory.
@@ -48,6 +36,7 @@ export def in-store [body: closure]: nothing -> nothing {
             NSM_SCOPE: ''
         } {
             create-store
+
             do $body $root
         }
     }
@@ -71,6 +60,16 @@ export def write-text [path: path, text: string]: nothing -> nothing {
     }
 }
 
+# Write an executable Bash shim.
+# nu-lint-ignore: list_param_to_variadic
+export def write-shim [path: path, body: list<string>]: nothing -> nothing {
+    let bash = which bash | get --optional 0.path | default '/usr/bin/env bash'
+
+    write-text $path ([$'#!($bash)'] | append $body | str join (char nl))
+
+    chmod +x $path
+}
+
 # Run SQL with named parameters against a database file.
 export def query-store [db: path, sql: string, --params: record = {}]: nothing -> table {
     try {
@@ -78,6 +77,11 @@ export def query-store [db: path, sql: string, --params: record = {}]: nothing -
     } catch {|err|
         fail $'Cannot query ($db): ($err.msg)'
     }
+}
+
+# Query a server with a bounded remote client.
+export def query-server [expression: string]: string -> record<stdout: string, stderr: string, exit_code: int> {
+    timeout --kill-after=1 2 nvim --headless --clean --server $in --remote-expr $expression | complete
 }
 
 # Start a real headless server on the socket and wait until it answers.
@@ -92,20 +96,45 @@ export def spawn-server [socket: path, ...files: path]: nothing -> nothing {
 # Stop a test server, including one that does not answer remote commands.
 export def stop-server [socket: path]: nothing -> nothing {
     let pid = $socket | find-server-pid
+
     if $pid == null {
         if ($socket | is-alive) { fail $'Cannot find the test server on ($socket).' }
+
         return
     }
 
     timeout --kill-after=1 2 nvim --headless --clean --server $socket --remote-send <C-\><C-N>:qall!<CR> | complete | ignore
+
     if (wait-until --attempts 100 { not (is-test-process $pid $socket) }) { return }
 
     for signal in [CONT TERM KILL] {
         if not (is-test-process $pid $socket) { return }
+
         ^kill -s $signal $pid | complete | ignore
+
         if $signal != CONT and (wait-until --attempts 100 { not (is-test-process $pid $socket) }) { return }
     }
+
     if (is-test-process $pid $socket) { fail $'Cannot stop the test server on ($socket).' }
+}
+
+# Stop every server before reporting cleanup failures.
+export def stop-servers [...sockets: path]: nothing -> nothing {
+    mut failures = []
+
+    for socket in $sockets {
+        let failure = try {
+            stop-server $socket
+
+            null
+        } catch {|err|
+            $err.msg
+        }
+
+        if $failure != null { $failures ++= [$failure] }
+    }
+
+    if ($failures | is-not-empty) { fail ($failures | str join (char nl)) }
 }
 
 # Run a closure, then a cleanup closure also when the first one fails.
@@ -113,7 +142,12 @@ export def finally [cleanup: closure, body: closure]: nothing -> nothing {
     try {
         do $body
     } catch {|err|
-        try { do $cleanup } catch {|cleanup_err| print --stderr $'Cleanup failed: ($cleanup_err.msg)' }
+        try {
+            do $cleanup
+        } catch {|cleanup_err|
+            print --stderr $'Cleanup failed: ($cleanup_err.msg)'
+        }
+
         error make $err
     }
 
@@ -128,39 +162,45 @@ def with-bin [bin: path]: nothing -> string {
 # Check whether a process still belongs to this temporary test directory.
 def is-test-process [pid: int, root: path]: nothing -> bool {
     let process = ^ps -ww -o args= -p $pid | complete
+
     $process.exit_code == 0 and ($process.stdout | str contains $root)
 }
 
 # Stop servers and loaders that belong to a temporary test directory.
 export def stop-test-processes [root: path]: nothing -> nothing {
-    mut failures = []
-    for socket in (glob ($root | path join '**/*.sock')) {
-        let failure = try {
-            stop-server $socket
-            null
-        } catch {|err|
-            $err.msg
-        }
-        if $failure != null { $failures ++= [$failure] }
+    let failure = try {
+        stop-servers ...(glob ($root | path join '**/*.sock'))
+
+        null
+    } catch {|err|
+        $err.msg
     }
+
+    mut failures = if $failure == null { [] } else { [$failure] }
+
     for pid_file in (glob ($root | path join '**/*.pid')) {
         let pid = try {
             open --raw $pid_file | into int
         } catch {
             null
         }
+
         if $pid == null or not (is-test-process $pid $root) { continue }
+
         ^kill -s CONT $pid | complete | ignore
         ^kill -s TERM $pid | complete | ignore
+
         if not (wait-until { not (is-test-process $pid $root) }) {
             if (is-test-process $pid $root) {
                 ^kill -s KILL $pid | complete | ignore
             }
+
             if not (wait-until { not (is-test-process $pid $root) }) {
                 $failures ++= [$'Cannot stop the test process ($pid).']
             }
         }
     }
+
     if ($failures | is-not-empty) { fail ($failures | str join (char nl)) }
 }
 
@@ -190,6 +230,7 @@ export def with-shim-env [
 # Check whether a test process is stopped by a signal.
 export def is-stopped [pid: int]: nothing -> bool {
     let state = ^ps -o stat= -p $pid | complete
+
     $state.exit_code == 0 and ($state.stdout | str trim | str starts-with T)
 }
 
@@ -198,14 +239,20 @@ export def probe-stalled-command [root: path, ...command: string]: nothing -> re
     let bin = $root | path join probe-bin
     let marker = $root | path join remote-query
     let nvim = which nvim | where type == external | get --optional 0.path
+
     if $nvim == null { fail 'Neovim is required for the stalled-server probe.' }
+
     make-dir $bin
-    write-text ($bin | path join nvim) ([
-        $'#!(get-bash)'
-        'for arg in "$@"; do case "$arg" in --remote*) printf "%s\n" "$arg" >> "$REMOTE_QUERY_LOG" ;; esac; done'
+
+    write-shim ($bin | path join nvim) [
+        'for arg in "$@"; do'
+        '    case "$arg" in'
+        '        --remote*) printf "%s\n" "$arg" >> "$REMOTE_QUERY_LOG" ;;'
+        '    esac'
+        done
         'exec "$REAL_NVIM" "$@"'
-    ] | str join (char nl))
-    chmod +x ($bin | path join nvim)
+    ]
+
     let result = with-env {PATH: (with-bin $bin), REAL_NVIM: $nvim, REMOTE_QUERY_LOG: $marker} {
         timeout --kill-after=2 20 ...$command | complete
     }
@@ -241,13 +288,4 @@ export def run-tests [file: path]: nothing -> nothing {
     nu --no-config-file --commands $script
 
     print '✅ Tests completed successfully'
-}
-
-# Parse JSON text, or fail with the reason.
-export def from-json []: string -> table {
-    try {
-        from json
-    } catch {|err|
-        fail $"Cannot parse JSON: ($err.msg)"
-    }
 }

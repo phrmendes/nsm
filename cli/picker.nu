@@ -19,16 +19,19 @@ def get-label [options: record<icons: record<running: string, stored: string, di
     let row = $in
     let icon = $options.icons | get-icon $row.source
     let target = $row.path | path expand
+
     let root = $options.roots | where {|candidate|
         let prefix = if $candidate == '/' { '/' } else { $'($candidate)/' }
         $target != $candidate and ($target | str starts-with $prefix)
     } | get --optional 0
+
     let path = if $root == null {
         $row.path | get-display-path
     } else {
         let offset = ($root | str length) + (if $root == '/' { 0 } else { 1 })
         $target | str substring $offset..
     }
+
     let suffix = if $row.source == zoxide { ' [Z]' } else { '' }
 
     $"($icon) ($path)($suffix)"

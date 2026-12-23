@@ -56,18 +56,6 @@ def kill-all [force: bool]: nothing -> nothing {
     }
 }
 
-# Stop one session, and refuse it with unsaved changes unless `force` is set.
-def kill-one [force: bool]: string -> nothing {
-    let target = $in
-    let session = $target | get-session
-
-    if not $force and ($session.socket | is-alive) and ($target | has-unsaved-changes) {
-        fail $'The session ($target) has unsaved changes. Save them, or run `nsm kill --force ($target)`.' --code $EXIT_UNSAVED
-    }
-
-    $target | stop-session --force=$force
-}
-
 # Return the `main` commands of this file with their short forms and parameters.
 def get-commands []: nothing -> table<name: string, short: oneof<string, nothing>, parameters: list<record<name: string, kind: string, shape: oneof<string, nothing>, short: oneof<string, nothing>, optional: bool>>> {
     let aliases = scope aliases | where name starts-with 'main '
@@ -115,7 +103,10 @@ def "main switch" [
 }
 
 # Record an attachment time in Unix nanoseconds for an existing canonical socket.
-def "main touch" [socket: string, timestamp: int]: nothing -> nothing {
+def "main touch" [
+    socket: string # The canonical socket of an existing session
+    timestamp: int # The attachment time in Unix nanoseconds
+]: nothing -> nothing {
     run-command {
         $socket | touch-socket $timestamp
     }
@@ -190,7 +181,7 @@ def "main list" [
     }
 }
 
-# Print the rows of the picker as JSON for the Neovim plugin.
+# Print picker rows as JSON.
 def "main pick" [
     --sessions # Only list sessions, not directories
     --scope: string = '' # Only list rows under this directory
@@ -236,7 +227,13 @@ def "main kill" [
         let target = $name | default {|| pick-candidate --sessions --scope $scope }
 
         if $target != null {
-            $target | kill-one $force
+            let session = $target | get-session
+
+            if not $force and ($session.socket | is-alive) and ($target | has-unsaved-changes) {
+                fail $'The session ($target) has unsaved changes. Save them, or run `nsm kill --force ($target)`.' --code $EXIT_UNSAVED
+            }
+
+            $target | stop-session --force=$force
         }
     }
 }
