@@ -1,3 +1,17 @@
+## v3.0.0 (2026-12-23)
+
+### Features
+
+- remove setup and enforce the current store format ([6d5f8e5](https://github.com/phrmendes/nsm/commit/6d5f8e50ec8a2f02bf867d4c2c9d75b563fa720c))
+
+### Fixes
+
+- **ci**: disable Git hooks in the CI profile ([7e96940](https://github.com/phrmendes/nsm/commit/7e969400822a5aec839a1cb64d516b7333dd8374))
+
+### BREAKING CHANGE
+
+- remove setup() and require database format 1 and Neovim 0.13 or newer. ([6d5f8e5](https://github.com/phrmendes/nsm/commit/6d5f8e50ec8a2f02bf867d4c2c9d75b563fa720c))
+
 ## v2.0.0 (2026-12-14)
 
 ### Features
