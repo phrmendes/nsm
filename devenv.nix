@@ -22,6 +22,8 @@
     util-linux
   ];
 
+  profiles.ci.module.git-hooks.enable = false;
+
   git-hooks.hooks = {
     nufmt.enable = true;
     stylua.enable = true;
