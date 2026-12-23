@@ -1,13 +1,10 @@
-{ pkgs, inputs, ... }:
+{ pkgs, ... }:
 
-let
-  neovim = inputs.neovim-nightly.packages.${pkgs.stdenv.hostPlatform.system}.default;
-in
 {
   env = {
     NU_LIB_DIRS = toString ./cli;
     MINI_NVIM = "${pkgs.vimPlugins.mini-nvim}";
-    NVIM_RUNTIME = "${neovim}/share/nvim/runtime";
+    NVIM_RUNTIME = "${pkgs.neovim-unwrapped}/share/nvim/runtime";
     LLS_CHECK_LEVEL = "Hint";
   };
 
@@ -53,7 +50,7 @@ in
     docs = {
       enable = true;
       name = "docs";
-      entry = "${neovim}/bin/nvim --headless --noplugin -u ./scripts/init.lua -c 'lua MiniDoc.generate({ \"lua/nsm/init.lua\" }, \"doc/nsm.txt\")' -c 'qa!'";
+      entry = "${pkgs.neovim}/bin/nvim --headless --noplugin -u ./scripts/init.lua -c 'lua MiniDoc.generate({ \"lua/nsm/init.lua\" }, \"doc/nsm.txt\")' -c 'qa!'";
       files = "^lua/";
       pass_filenames = false;
       language = "system";

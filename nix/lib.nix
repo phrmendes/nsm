@@ -1,17 +1,9 @@
-{
-  pkgs,
-  root,
-  neovim,
-}:
+{ pkgs, root }:
 
 let
   inherit (pkgs) lib;
 
   version = (fromTOML (builtins.readFile (root + "/.cz.toml"))).tool.commitizen.version;
-  vimUtils = pkgs.vimUtils.override {
-    neovim-unwrapped = neovim;
-    callPackage = pkgs.lib.callPackageWith (pkgs // { neovim-unwrapped = neovim; });
-  };
 in
 {
   packages = {
@@ -40,7 +32,7 @@ in
         '';
     };
 
-    neovimPlugin = vimUtils.buildVimPlugin {
+    neovimPlugin = pkgs.vimUtils.buildVimPlugin {
       pname = "nsm.nvim";
       inherit version;
       src = root;

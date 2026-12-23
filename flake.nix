@@ -2,14 +2,9 @@
   description = "Neovim Server Manager";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-  inputs.neovim-nightly.url = "github:nix-community/neovim-nightly-overlay";
 
   outputs =
-    {
-      self,
-      nixpkgs,
-      neovim-nightly,
-    }:
+    { self, nixpkgs }:
     let
       systems = [
         "x86_64-linux"
@@ -24,7 +19,6 @@
           pkgs = import nixpkgs { inherit system; };
           outputs = import ./nix/lib.nix {
             inherit pkgs;
-            neovim = neovim-nightly.packages.${system}.default;
             root = self;
           };
           bundlers = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
